@@ -153,10 +153,10 @@
   .topbar .right {
     gap: 6px;
   }
-  .topbar .right .pill {
+  .topbar .right > .pill {
     padding: 0 7px;
   }
-  .topbar .right .btn {
+  .topbar .right > .btn {
     width: 34px;
     padding: 0;
   }
@@ -214,31 +214,98 @@
 
   .main,
   .route-terminal,
+  .route-arena,
   .route-lab,
   .route-journal {
     overflow: visible;
     padding: var(--gap);
   }
 
-  /* terminal */
-  .terminal {
+  /* panes stack and scroll with the page; tall panes get a drag grip at the bottom */
+  .terminal,
+  .arena,
+  .lab,
+  .journal {
     height: auto;
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto;
   }
-  .bot-strip {
-    margin: 0 calc(-1 * var(--gap));
-    padding: 0 var(--gap);
+  .split-stack {
+    display: flex;
+    flex-direction: column;
+    gap: var(--gap);
+    min-width: 0;
+  }
+  .pane > .split-stack {
+    flex: 1;
   }
   .chart-panel,
   .bot-panel,
-  .bottom-panel {
-    grid-column: 1;
-    grid-row: auto;
+  .bottom-panel,
+  .alloc-panel,
+  .curve-panel,
+  .leader-panel,
+  .ready-panel,
+  .lab-config,
+  .lab-detail,
+  .journal-list,
+  .journal-detail,
+  .journey,
+  .lab-summary,
+  .review-chart,
+  .review-body {
+    height: auto;
   }
-  .chart-panel {
-    height: 62dvh;
-    min-height: 360px;
+  .m-resizable > .panel,
+  .m-resizable > .review-chart {
+    flex: 1;
+    min-height: 0;
+    height: auto;
+  }
+  .m-grip {
+    flex: none;
+    height: 22px;
+    margin-bottom: calc(-1 * var(--gap));
+    display: grid;
+    place-items: center;
+    touch-action: none;
+    cursor: row-resize;
+  }
+  .m-grip span {
+    width: 40px;
+    height: 4px;
+    border-radius: 2px;
+    background: var(--border-strong);
+    transition: background 0.12s;
+  }
+  .m-grip:active span {
+    background: var(--brand);
+  }
+  .journal-detail .m-grip {
+    margin-bottom: 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .eq-stack .split-stack {
+    gap: 4px;
+  }
+  .eq-stack .split-stack > .pane:first-child {
+    flex: 3;
+    min-height: 0;
+  }
+  .eq-stack .split-stack > .pane:last-child {
+    flex: 1;
+    min-height: 0;
+  }
+  .popover {
+    position: fixed;
+    left: 8px;
+    right: 8px;
+    top: calc(var(--topbar) + env(safe-area-inset-top) + 6px);
+    width: auto;
+  }
+
+  /* terminal */
+  .bot-strip {
+    margin: 0 calc(-1 * var(--gap));
+    padding: 0 var(--gap);
   }
   .chart-head {
     flex-wrap: wrap;
@@ -260,9 +327,6 @@
   .bot-panel .scroll {
     overflow: visible;
   }
-  .bottom-panel {
-    height: 420px;
-  }
   .bottom-panel .tabs {
     overflow-x: auto;
     scrollbar-width: none;
@@ -275,19 +339,6 @@
   }
 
   /* arena */
-  .arena {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto;
-  }
-  .arena-left,
-  .leader-panel,
-  .ready-panel {
-    grid-column: 1;
-    grid-row: auto;
-  }
-  .curve-panel {
-    min-height: 340px;
-  }
   .curve-panel .panel-head,
   .alloc-panel .panel-head,
   .leader-panel .panel-head {
@@ -317,36 +368,25 @@
   }
 
   /* lab */
-  .lab {
-    height: auto;
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .lab > .panel {
-    grid-column: 1 !important;
-  }
   .lab-config .scroll {
     overflow: visible;
   }
   .lab-title {
     flex-wrap: wrap;
   }
-  .lab-results .stats {
+  .lab-summary .stats {
     grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
   }
-  .lab-results > .panel.grow {
-    min-height: 480px !important;
-  }
 
-  /* journal: list and detail are separate screens */
-  .journal {
-    height: auto;
-    grid-template-columns: minmax(0, 1fr);
-  }
+  /* journal: list and detail are separate screens (handled in Journal.tsx) */
   .journey {
     flex-direction: column;
   }
   .journey-phases {
     grid-template-columns: minmax(0, 1fr);
+  }
+  .journey .phase:first-child {
+    padding-right: 44px;
   }
   .phase {
     border-right: 0;
@@ -355,13 +395,6 @@
   }
   .journey-stats {
     width: auto;
-  }
-  .journal.detail-open .journey,
-  .journal.detail-open .journal-list {
-    display: none;
-  }
-  .journal:not(.detail-open) .journal-detail {
-    display: none;
   }
   .journal-list .scroll,
   .journal-detail {
@@ -373,10 +406,6 @@
   .review-head .actions {
     margin-left: 0;
     flex-basis: 100%;
-  }
-  .review-chart {
-    height: 52dvh;
-    min-height: 300px;
   }
   .review-facts {
     grid-template-columns: repeat(3, 1fr);
@@ -453,64 +482,13 @@
 }
 
 /* ==========================================================================
-   Tablets (761px to 1024px): keep the sidebar, stack the terminal
+   Tablets (761px to 1024px): same resizable layout, tighter stat grids
    ========================================================================== */
 @media (min-width: 761px) and (max-width: 1024px) {
-  body {
-    overflow: auto;
-  }
-  .app {
-    height: auto;
-    min-height: 100vh;
-  }
-  .main,
-  .route-terminal,
-  .route-lab,
-  .route-journal {
-    overflow: visible;
-  }
-  .sidebar {
-    position: sticky;
-    top: 0;
-    height: 100vh;
-  }
-  .topbar {
-    position: sticky;
-    top: 0;
-    z-index: 50;
-  }
-  .terminal {
-    height: auto;
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto;
-  }
-  .chart-panel,
-  .bot-panel,
-  .bottom-panel {
-    grid-column: 1;
-    grid-row: auto;
-  }
-  .chart-panel {
-    height: 60vh;
-  }
-  .bottom-panel {
-    height: 360px;
-  }
-  .lab {
-    height: auto;
-    grid-template-columns: 300px minmax(0, 1fr);
-  }
-  .lab-results .stats {
+  .lab-summary .stats {
     grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
   }
-  .lab-results > .panel.grow {
-    min-height: 520px;
-  }
-  .journal {
-    height: auto;
-    grid-template-columns: 300px minmax(0, 1fr);
-  }
-  .journal-detail {
-    min-height: 720px;
+  .journey-stats {
+    width: 220px;
   }
 }

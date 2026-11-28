@@ -4,6 +4,7 @@ import { api } from '../lib/api';
 import { money, signedMoney, signedPct, tone } from '../lib/format';
 import { usePwa } from '../lib/pwa';
 import { act, useStore, type Route } from '../lib/store';
+import { LayoutMenu } from './Layout';
 import { LogoMark } from './Logo';
 import { Confirm } from './ui';
 
@@ -79,7 +80,10 @@ export function TopBar() {
           <div className="kpi">
             <span className="k">Total P&L</span>
             <span className={`v num ${tone(totalPnl)}`}>
-              {signedMoney(totalPnl)} <span className="hide-xs" style={{ fontWeight: 500, fontSize: 12 }}>{signedPct((totalPnl / a.startingBalance) * 100)}</span>
+              {signedMoney(totalPnl)}{' '}
+              <span className="hide-xs" style={{ fontWeight: 500, fontSize: 12 }}>
+                {signedPct((totalPnl / a.startingBalance) * 100)}
+              </span>
             </span>
           </div>
           <div className="kpi hide-xs">
@@ -97,16 +101,13 @@ export function TopBar() {
         </div>
       )}
       <div className="right">
+        <LayoutMenu />
         <span className={`pill ${live ? 'up' : socket === 'connecting' ? 'info' : 'down'}`} title={live ? `${snap?.feed.streams} market streams` : 'Reconnecting'}>
           <span className={`dot ${live ? 'pulse' : ''}`} />
           <span className="hide-xs">{live ? 'Live data' : socket === 'connecting' ? 'Connecting' : 'Offline'}</span>
         </span>
         {a && (
-          <button
-            className={`btn sm ${running ? '' : 'primary'}`}
-            onClick={() => (running ? setConfirmStop(true) : act(() => api.setEngine(true), 'Engine started'))}
-            title={running ? 'Stop taking new trades' : 'Start taking trades'}
-          >
+          <button className={`btn sm ${running ? '' : 'primary'}`} onClick={() => (running ? setConfirmStop(true) : act(() => api.setEngine(true), 'Engine started'))} title={running ? 'Stop taking new trades' : 'Start taking trades'}>
             <Power size={14} />
             <span className="hide-xs">{running ? 'Engine on' : 'Start engine'}</span>
             {running && <span className="dot" style={{ width: 6, height: 6, borderRadius: 3, background: 'var(--up)' }} />}

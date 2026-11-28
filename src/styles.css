@@ -317,6 +317,9 @@ a {
   min-height: 44px;
   border-bottom: 1px solid var(--border);
 }
+.panel-head > svg {
+  flex: none;
+}
 .panel-head h2,
 .panel-head h3 {
   margin: 0;

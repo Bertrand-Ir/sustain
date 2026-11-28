@@ -3,6 +3,8 @@ import { useEffect, useMemo, useState } from 'react';
 import type { BotView, ChecklistItem, LogEvent, Overlays } from '../../shared/types';
 import { BotEditor } from '../components/BotEditor';
 import { CandleChart } from '../components/chart/CandleChart';
+import { AllHidden, HideButton, Pane, Split } from '../components/Layout';
+import { useVisible } from '../lib/layout';
 import type { OverlayLayers } from '../components/chart/overlayPrimitive';
 import { Confirm, Empty, StatusPill, StrategyTag, Switch, Tabs } from '../components/ui';
 import { api } from '../lib/api';
@@ -17,28 +19,57 @@ export function Terminal() {
   const selectBot = useStore((s) => s.selectBot);
   const [editor, setEditor] = useState<'new' | 'edit' | null>(null);
   const bot = snap?.bots.find((b) => b.config.id === botId) ?? snap?.bots[0];
+  const showBots = useVisible('bots');
+  const showChart = useVisible('chart');
+  const showActivity = useVisible('activity');
+  const showDetails = useVisible('details');
 
   if (!snap) return <TerminalSkeleton />;
 
   return (
     <div className="terminal">
-      <div className="bot-strip">
-        {snap.bots.map((b) => (
-          <BotChip key={b.config.id} bot={b} active={b.config.id === bot?.config.id} onClick={() => selectBot(b.config.id)} />
-        ))}
-        <button className="bot-chip add" onClick={() => setEditor('new')}>
-          <Plus size={15} />
-          Deploy bot
-        </button>
-      </div>
+      {showBots && (
+        <div className="bot-strip">
+          {snap.bots.map((b) => (
+            <BotChip key={b.config.id} bot={b} active={b.config.id === bot?.config.id} onClick={() => selectBot(b.config.id)} />
+          ))}
+          <button className="bot-chip add" onClick={() => setEditor('new')}>
+            <Plus size={15} />
+            Deploy bot
+          </button>
+          <HideButton id="bots" className="strip-hide" />
+        </div>
+      )}
       {bot ? (
-        <>
-          <ChartPanel bot={bot} />
-          <BotPanel bot={bot} onEdit={() => setEditor('edit')} />
-          <BottomPanel bot={bot} />
-        </>
+        showChart || showActivity || showDetails ? (
+          <Split id="main" className="fill">
+            {(showChart || showActivity) && (
+              <Pane id="left" minSize={320}>
+                <Split id="left" orientation="vertical">
+                  {showChart && (
+                    <Pane id="chart" minSize={160} mobileHeight="62dvh">
+                      <ChartPanel bot={bot} />
+                    </Pane>
+                  )}
+                  {showActivity && (
+                    <Pane id="activity" defaultSize={236} minSize={110} mobileHeight="420px">
+                      <BottomPanel bot={bot} />
+                    </Pane>
+                  )}
+                </Split>
+              </Pane>
+            )}
+            {showDetails && (
+              <Pane id="details" defaultSize={320} minSize={240} maxSize="60%">
+                <BotPanel bot={bot} onEdit={() => setEditor('edit')} />
+              </Pane>
+            )}
+          </Split>
+        ) : (
+          <AllHidden />
+        )
       ) : (
-        <div className="panel" style={{ gridColumn: '1 / -1', gridRow: '2 / 4' }}>
+        <div className="panel" style={{ flex: 1 }}>
           <Empty icon={<Radar size={18} />} title="No bots deployed">
             Deploy a strategy to start analysing the market on your demo account.
             <div style={{ marginTop: 12 }}>
@@ -133,19 +164,11 @@ function ChartPanel({ bot }: { bot: BotView }) {
               </button>
             ))}
           </div>
+          <HideButton id="chart" />
         </div>
       </div>
       <div className="chart-body">
-        <CandleChart
-          symbol={bot.config.symbol}
-          tf={bot.config.timeframe}
-          overlays={analysis?.overlays}
-          position={bot.state.position}
-          pending={bot.state.pending}
-          trades={botTrades}
-          layers={layers}
-          onLastPrice={setLast}
-        />
+        <CandleChart symbol={bot.config.symbol} tf={bot.config.timeframe} overlays={analysis?.overlays} position={bot.state.position} pending={bot.state.pending} trades={botTrades} layers={layers} onLastPrice={setLast} />
         <ChartKey />
       </div>
     </section>
@@ -206,6 +229,7 @@ function BotPanel({ bot, onEdit }: { bot: BotView; onEdit: () => void }) {
         <button className="icon-btn sm" onClick={onEdit} aria-label="Configure bot" data-tip="Configure" data-tip-pos="bottom">
           <Settings2 size={15} />
         </button>
+        <HideButton id="details" />
       </div>
 
       <div className="scroll grow" style={{ padding: 14 }}>
@@ -270,7 +294,11 @@ function BotPanel({ bot, onEdit }: { bot: BotView; onEdit: () => void }) {
           <VsRow label="Profit factor" live={m.trades ? pf(m.profitFactor) : '—'} bt={bt ? pf(bt.metrics.profitFactor) : '—'} />
           <VsRow label="Max drawdown" live={`${m.maxDrawdownPct.toFixed(1)}%`} bt={bt ? `${bt.metrics.maxDrawdownPct.toFixed(1)}%` : '—'} />
         </div>
-        {bt?.running && <div className="faint" style={{ fontSize: 11.5, marginTop: 6 }}>Backtest running…</div>}
+        {bt?.running && (
+          <div className="faint" style={{ fontSize: 11.5, marginTop: 6 }}>
+            Backtest running…
+          </div>
+        )}
 
         <button className="readiness-card" onClick={() => go('arena')}>
           <div className="row between">
@@ -379,7 +407,7 @@ function TradeTicket({ bot, onClose }: { bot: BotView; onClose: () => void }) {
           </>
         )}
       </div>
-      {p && <RProgress r={progressR} target={(Math.abs(p.tp - p.entry) / risk) || 1} />}
+      {p && <RProgress r={progressR} target={Math.abs(p.tp - p.entry) / risk || 1} />}
       <div className="faint" style={{ fontSize: 11.5, marginTop: 8 }}>
         {src.reason}
       </div>
@@ -443,16 +471,19 @@ function BottomPanel({ bot }: { bot: BotView }) {
           { value: 'history', label: 'Trade history', count: hist.length },
         ]}
         right={
-          tab !== 'positions' && (
-            <div className="seg">
-              <button className={scope === 'bot' ? 'on' : ''} onClick={() => setScope('bot')}>
-                This bot
-              </button>
-              <button className={scope === 'all' ? 'on' : ''} onClick={() => setScope('all')}>
-                All bots
-              </button>
-            </div>
-          )
+          <>
+            {tab !== 'positions' && (
+              <div className="seg">
+                <button className={scope === 'bot' ? 'on' : ''} onClick={() => setScope('bot')}>
+                  This bot
+                </button>
+                <button className={scope === 'all' ? 'on' : ''} onClick={() => setScope('all')}>
+                  All bots
+                </button>
+              </div>
+            )}
+            <HideButton id="activity" />
+          </>
         }
       />
       <div className="scroll grow">
@@ -585,12 +616,9 @@ function TerminalSkeleton() {
           <div key={i} className="skeleton" style={{ width: 220, height: 36 }} />
         ))}
       </div>
-      <div className="panel chart-panel">
+      <div className="panel" style={{ flex: 1 }}>
         <div className="skeleton" style={{ margin: 16, height: 'calc(100% - 32px)' }} />
       </div>
-      <div className="panel bot-panel" />
-      <div className="panel bottom-panel" />
     </div>
   );
 }
-
