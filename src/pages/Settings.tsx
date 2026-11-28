@@ -1,0 +1,179 @@
+import { Download, LogOut, Moon, RotateCcw, ShieldCheck, Smartphone, Sun } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Wordmark } from '../components/Logo';
+import { Confirm, Field, Segmented } from '../components/ui';
+import { api, getKey, setKey } from '../lib/api';
+import { install, isIos, usePwa } from '../lib/pwa';
+import { date, money } from '../lib/format';
+import { act, useStore } from '../lib/store';
+
+export function Settings() {
+  const snap = useStore((s) => s.snap);
+  const theme = useStore((s) => s.theme);
+  const setTheme = useStore((s) => s.setTheme);
+  const [balance, setBalance] = useState(10000);
+  const [confirmReset, setConfirmReset] = useState(false);
+  const [limit, setLimit] = useState(3);
+  const a = snap?.account;
+  const pwa = usePwa();
+  useEffect(() => {
+    if (a) {
+      setBalance(a.startingBalance);
+      setLimit(a.rules.dailyLossLimitPct);
+    }
+  }, [a?.startingBalance, a?.rules.dailyLossLimitPct]);
+  if (!a) return null;
+
+  return (
+    <div className="settings">
+      <section className="panel">
+        <div className="panel-head">
+          <h2>Appearance</h2>
+        </div>
+        <div className="panel-body">
+          <Field label="Theme">
+            <Segmented
+              value={theme}
+              onChange={setTheme}
+              options={[
+                { value: 'dark', label: <><Moon size={13} /> Dark</> },
+                { value: 'light', label: <><Sun size={13} /> Light</> },
+              ]}
+            />
+          </Field>
+        </div>
+      </section>
+
+      <section className="panel">
+        <div className="panel-head">
+          <Smartphone size={15} className="faint" />
+          <h2>Install app</h2>
+          <span className="sub">Runs full-screen from your home screen or dock</span>
+        </div>
+        <div className="panel-body row between" style={{ flexWrap: 'wrap', gap: 12 }}>
+          {pwa.installed ? (
+            <span className="pill up">
+              <span className="dot" /> Installed on this device
+            </span>
+          ) : pwa.prompt ? (
+            <>
+              <span className="muted" style={{ fontSize: 12.5 }}>
+                Install Sustain for a full-screen terminal with its own icon.
+              </span>
+              <button className="btn primary" onClick={() => void install()}>
+                <Download size={14} /> Install Sustain
+              </button>
+            </>
+          ) : (
+            <span className="muted" style={{ fontSize: 12.5 }}>
+              {isIos ? 'On iPhone/iPad: tap Share, then “Add to Home Screen”.' : 'Open your browser menu and choose “Install app” or “Add to Home screen”.'}
+            </span>
+          )}
+          {getKey() && (
+            <button
+              className="btn ghost"
+              onClick={() => {
+                setKey('');
+                location.reload();
+              }}
+            >
+              <LogOut size={14} /> Lock this device
+            </button>
+          )}
+        </div>
+      </section>
+
+      <section className="panel">
+        <div className="panel-head">
+          <ShieldCheck size={15} className="faint" />
+          <h2>Risk rules</h2>
+          <span className="sub">Enforced by the engine on every bot</span>
+        </div>
+        <div className="panel-body">
+          <ul className="rules">
+            <li>
+              <b>Risk per trade 0.5%–2%</b>
+              <span className="muted">Bot settings outside this range are clamped.</span>
+            </li>
+            <li>
+              <b>Leverage 1×–{a.rules.maxLeverage}×, isolated</b>
+              <span className="muted">Each bot trades only its own allocation. One bot can never touch another’s capital.</span>
+            </li>
+            <li>
+              <b>Stop loss and take profit on every trade</b>
+              <span className="muted">Orders cannot be created without both. Same-bar stop + target counts as a loss.</span>
+            </li>
+            <li>
+              <b>No FOMO entries</b>
+              <span className="muted">Entries are resting limit orders that fill only after every checklist item lines up on a closed candle.</span>
+            </li>
+          </ul>
+          <div className="divider" />
+          <div className="grid-2">
+            <Field label="Daily loss limit per bot" hint="A bot that loses this much of its balance in a UTC day halts until midnight. 0 disables.">
+              <div className="row">
+                <div className="input-affix" style={{ width: 120 }}>
+                  <input className="input num" type="number" min={0} max={20} step={0.5} value={limit} onChange={(e) => setLimit(Number(e.target.value))} />
+                  <span className="affix">%</span>
+                </div>
+                <button className="btn" disabled={limit === a.rules.dailyLossLimitPct} onClick={() => act(() => api.updateAccount({ dailyLossLimitPct: limit }), 'Daily loss limit updated')}>
+                  Save
+                </button>
+              </div>
+            </Field>
+            <Field label="Fees modelled" hint="Binance USDT-M futures defaults. Limit entries and targets pay maker; stops pay taker plus slippage.">
+              <div className="row num" style={{ height: 32, gap: 16 }}>
+                <span>
+                  <span className="faint">Maker</span> {(a.makerFee * 100).toFixed(2)}%
+                </span>
+                <span>
+                  <span className="faint">Taker</span> {(a.takerFee * 100).toFixed(2)}%
+                </span>
+              </div>
+            </Field>
+          </div>
+        </div>
+      </section>
+
+      <section className="panel">
+        <div className="panel-head">
+          <h2>Demo account</h2>
+          <span className="sub">Opened {date(a.createdAt)}</span>
+        </div>
+        <div className="panel-body">
+          <Field label="Starting balance" hint="Resetting closes everything, deletes trades and the journal, and redeploys the three starter bots.">
+            <div className="row">
+              <div className="input-affix pre" style={{ width: 160 }}>
+                <span className="affix">$</span>
+                <input className="input num" type="number" min={100} step={500} value={balance} onChange={(e) => setBalance(Number(e.target.value))} />
+              </div>
+              <button className="btn danger" onClick={() => setConfirmReset(true)}>
+                <RotateCcw size={14} /> Reset demo account
+              </button>
+            </div>
+          </Field>
+        </div>
+      </section>
+
+      <section className="panel">
+        <div className="panel-body row between">
+          <Wordmark />
+          <span className="faint" style={{ fontSize: 12 }}>
+            Paper trading on live Binance market data · v0.1
+          </span>
+        </div>
+      </section>
+
+      {confirmReset && (
+        <Confirm
+          title="Reset the demo account?"
+          message={`All bots, positions, trades and journal notes are deleted. You start over with ${money(balance, 0)}. This can’t be undone.`}
+          confirm="Reset everything"
+          danger
+          onConfirm={() => act(() => api.reset(balance), 'Demo account reset')}
+          onClose={() => setConfirmReset(false)}
+        />
+      )}
+    </div>
+  );
+}

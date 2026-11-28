@@ -1,0 +1,76 @@
+import type { BacktestResult, Candle, ParamValues, StrategyId, Timeframe, Trade } from '../../shared/types.js';
+import { PaperBroker } from './broker.js';
+import { computeMetrics, equityCurve } from './metrics.js';
+import { createStrategy } from './strategies/index.js';
+
+export interface BacktestInput {
+  strategyId: StrategyId;
+  symbol: string;
+  timeframe: Timeframe;
+  params: ParamValues;
+  capital: number;
+  makerFee: number;
+  takerFee: number;
+  slippage: number;
+  dailyLossLimitPct: number;
+  candles: Candle[];
+}
+
+/**
+ * Replays candles through exactly the same strategy + broker code the live bots use.
+ * Signals from a closed candle can only fill from the next candle onwards — no lookahead.
+ */
+export function runBacktest(input: BacktestInput): BacktestResult {
+  const started = Date.now();
+  const strat = createStrategy(input.strategyId, input.params);
+  const broker = new PaperBroker(input.capital, {
+    makerFee: input.makerFee,
+    takerFee: input.takerFee,
+    slippage: input.slippage,
+    riskPct: Number(input.params.riskPct),
+    leverage: Number(input.params.leverage),
+    dailyLossLimitPct: input.dailyLossLimitPct,
+  });
+  const trades: Trade[] = [];
+  let seq = 0;
+
+  for (const c of input.candles) {
+    // 1) the bar trades against whatever was resting from previous closes
+    for (const e of broker.process(c.t, c.o, c.h, c.l, c.c)) {
+      if (e.type === 'closed') {
+        trades.push({
+          ...e.trade,
+          id: `bt-${seq++}`,
+          botId: 'backtest',
+          strategyId: input.strategyId,
+          symbol: input.symbol,
+          timeframe: input.timeframe,
+          source: 'backtest',
+        });
+      }
+    }
+    // 2) the strategy sees the closed bar and may arm / cancel orders for the next bars
+    for (const s of strat.push(c)) {
+      if (s.type === 'setup') broker.place(s.setup);
+      else if (s.type === 'cancel' && !broker.position) broker.cancel();
+    }
+  }
+
+  const from = input.candles[0]?.t ?? 0;
+  const to = input.candles[input.candles.length - 1]?.t ?? 0;
+  return {
+    strategyId: input.strategyId,
+    symbol: input.symbol,
+    timeframe: input.timeframe,
+    params: input.params,
+    startingCapital: input.capital,
+    from,
+    to,
+    candles: input.candles.length,
+    metrics: computeMetrics(trades, input.capital),
+    equity: equityCurve(trades, input.capital, from),
+    trades,
+    ranAt: Date.now(),
+    durationMs: Date.now() - started,
+  };
+}
