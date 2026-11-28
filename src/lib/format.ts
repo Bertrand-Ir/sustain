@@ -27,8 +27,7 @@ export const pf = (n: number) => (n >= 99 ? '∞' : n.toFixed(2));
 export const tone = (n: number) => (n > 0.0001 ? 'up' : n < -0.0001 ? 'down' : '');
 
 export const time = (t: number) => new Date(t).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-export const dateTime = (t: number) =>
-  new Date(t).toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
+export const dateTime = (t: number) => new Date(t).toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
 export const date = (t: number) => new Date(t).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
 
 export const duration = (ms: number) => {

@@ -1,11 +1,47 @@
-import type { StrategyId } from '../../shared/types';
+import type { BacktestCell, MetricsLite, StrategyMeta, StrategyView } from '../../shared/types';
+import { useStore } from './store';
 
-export const STRATEGY_STYLE: Record<StrategyId, { short: string; color: string; name: string }> = {
-  'trend-pullback': { short: 'TP', color: 'var(--s-tp)', name: 'Trend Pullback' },
-  'breakout-retest': { short: 'BR', color: 'var(--s-br)', name: 'Breakout Retest' },
-  'liquidity-sweep': { short: 'LS', color: 'var(--s-ls)', name: 'Liquidity Sweep Reversal' },
-};
+/** Strategy colours, in registration order (validated for colour-blind separation in both themes). */
+const PALETTE = ['--s-1', '--s-2', '--s-3', '--s-4', '--s-5', '--s-6'];
+
+export interface StrategyStyle {
+  name: string;
+  short: string;
+  color: string;
+  meta?: StrategyMeta;
+}
+
+export function styleOf(metas: StrategyMeta[] | undefined, id: string): StrategyStyle {
+  const i = metas?.findIndex((m) => m.id === id) ?? -1;
+  const meta = i >= 0 ? metas![i] : undefined;
+  return { name: meta?.name ?? id, short: meta?.short ?? id.slice(0, 2).toUpperCase(), color: `var(${PALETTE[Math.max(0, i) % PALETTE.length]})`, meta };
+}
+
+export const useStrategyStyle = (id: string) =>
+  styleOf(
+    useStore((s) => s.meta?.strategies),
+    id,
+  );
+
+export const useStrategy = (id: string | null): StrategyView | undefined => useStore((s) => s.snap?.strategies.find((x) => x.id === id));
 
 /** Resolve a CSS custom property to a concrete colour (canvas charts need real values). */
 export const cssVar = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-export const strategyColor = (id: StrategyId) => cssVar(STRATEGY_STYLE[id].color.slice(4, -1));
+
+/* ---------------- plain-language judgements ---------------- */
+
+export const EDGE_MIN_TRADES = 10;
+export const EDGE_MIN_EXP = 0.1;
+
+export type Judgement = { key: 'none' | 'few' | 'edge' | 'marginal' | 'negative'; label: string; tone: '' | 'info' | 'up' | 'warn' | 'down' };
+
+/** What a backtest (or a live record) says about one market, in words anyone can read. */
+export function judge(m: Pick<MetricsLite, 'trades' | 'expectancyR' | 'profitFactor'> | null | undefined): Judgement {
+  if (!m) return { key: 'none', label: 'Not tested yet', tone: '' };
+  if (m.trades < EDGE_MIN_TRADES) return { key: 'few', label: m.trades ? `Only ${m.trades} trade${m.trades > 1 ? 's' : ''}` : 'No trades', tone: 'info' };
+  if (m.expectancyR > EDGE_MIN_EXP && m.profitFactor >= 1.3) return { key: 'edge', label: 'Edge', tone: 'up' };
+  if (m.expectancyR > 0) return { key: 'marginal', label: 'Marginal', tone: 'warn' };
+  return { key: 'negative', label: 'Loses money', tone: 'down' };
+}
+
+export const hasEdge = (c: BacktestCell | null) => judge(c).key === 'edge';

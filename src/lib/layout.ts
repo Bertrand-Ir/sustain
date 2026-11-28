@@ -1,28 +1,21 @@
 import { create } from 'zustand';
 import type { LayoutStorage } from 'react-resizable-panels';
-import { useStore, type Route } from './store';
+import { useStore } from './store';
 
-/** Every hideable section, per page. The order is the order shown in the Layout menu. */
-export const PANELS: Record<Route, { id: string; label: string }[]> = {
-  terminal: [
-    { id: 'bots', label: 'Bot strip' },
+/** Hideable sections per page. Pages without an entry have no Layout menu. Order = order in the menu. */
+export const PANELS: Record<string, { id: string; label: string }[]> = {
+  'strategy-live': [
+    { id: 'markets', label: 'Market picker' },
     { id: 'chart', label: 'Chart' },
     { id: 'activity', label: 'Activity, positions & history' },
-    { id: 'details', label: 'Bot details' },
+    { id: 'details', label: 'Market details' },
   ],
-  arena: [
-    { id: 'allocation', label: 'Capital allocation' },
-    { id: 'race', label: 'Performance race' },
-    { id: 'readiness', label: 'Go-live readiness' },
-    { id: 'leaderboard', label: 'Leaderboard' },
-  ],
-  lab: [
-    { id: 'experiment', label: 'Experiment' },
+  'strategy-backtest': [
+    { id: 'experiment', label: 'Backtest settings' },
     { id: 'summary', label: 'Result summary' },
     { id: 'results', label: 'Charts & trade list' },
   ],
-  journal: [
-    { id: 'journey', label: '90-day journey' },
+  'strategy-journal': [
     { id: 'trades', label: 'Trade list' },
     { id: 'review', label: 'Trade review' },
   ],
@@ -35,6 +28,13 @@ export const PANELS: Record<Route, { id: string; label: string }[]> = {
   ],
 };
 
+export const PAGE_TITLES: Record<string, string> = {
+  'strategy-live': 'Live',
+  'strategy-backtest': 'Backtest',
+  'strategy-journal': 'Journal',
+  settings: 'Settings',
+};
+
 const HIDDEN_KEY = 'sustain.hidden';
 const SIZE_PREFIX = 'sustain.layout.';
 const MOBILE_PREFIX = 'sustain.mh.';
@@ -45,14 +45,17 @@ export const layoutStorage: LayoutStorage = {
   setItem: (k, v) => localStorage.setItem(SIZE_PREFIX + k, v),
 };
 
-export const mobileHeightKey = (page: Route, id: string) => `${MOBILE_PREFIX}${page}.${id}`;
+export const mobileHeightKey = (page: string, id: string) => `${MOBILE_PREFIX}${page}.${id}`;
+
+/** The current page, e.g. "strategy-live" or "settings". */
+export const usePage = () => useStore((s) => (s.route === 'strategy' ? `strategy-${s.tab}` : s.route));
 
 interface LayoutState {
   hidden: Record<string, boolean>;
   /** Bumped on reset so resizable groups remount with their default sizes. */
   version: number;
-  setHidden: (page: Route, id: string, hidden: boolean) => void;
-  reset: (page: Route) => void;
+  setHidden: (page: string, id: string, hidden: boolean) => void;
+  reset: (page: string) => void;
 }
 
 const readHidden = (): Record<string, boolean> => {
@@ -85,10 +88,10 @@ export const useLayout = create<LayoutState>((set, get) => ({
 
 /** Is this section of the current page visible? */
 export function useVisible(id: string) {
-  const route = useStore((s) => s.route);
-  return !useLayout((s) => s.hidden[`${route}.${id}`]);
+  const page = usePage();
+  return !useLayout((s) => s.hidden[`${page}.${id}`]);
 }
 
-export function useHiddenCount(page: Route) {
-  return useLayout((s) => PANELS[page].filter((p) => s.hidden[`${page}.${p.id}`]).length);
+export function useHiddenCount(page: string) {
+  return useLayout((s) => (PANELS[page] ?? []).filter((p) => s.hidden[`${page}.${p.id}`]).length);
 }

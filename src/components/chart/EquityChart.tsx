@@ -118,7 +118,13 @@ export function Sparkline({ points, width = 96, height = 28, color }: { points: 
   }
   const min = Math.min(...points);
   const max = Math.max(...points);
-  const span = max - min || 1;
+  if (max - min < 1e-9)
+    return (
+      <svg width={width} height={height} aria-hidden>
+        <line x1="0" x2={width} y1={height / 2} y2={height / 2} stroke="var(--border-strong)" strokeDasharray="3 3" />
+      </svg>
+    );
+  const span = max - min;
   const d = points.map((p, i) => `${((i / (points.length - 1)) * (width - 2) + 1).toFixed(1)},${(height - 2 - ((p - min) / span) * (height - 4)).toFixed(1)}`).join(' ');
   const stroke = color ?? (points[points.length - 1] >= points[0] ? 'var(--up)' : 'var(--down)');
   return (

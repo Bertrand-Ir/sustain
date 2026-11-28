@@ -11,14 +11,14 @@ export interface BrokerOptions {
 
 export type BrokerEvent =
   | { type: 'filled'; position: Position }
-  | { type: 'closed'; trade: Omit<Trade, 'id' | 'botId' | 'strategyId' | 'symbol' | 'timeframe' | 'source'> }
+  | { type: 'closed'; trade: Omit<Trade, 'id' | 'scenarioId' | 'strategyId' | 'symbol' | 'timeframe' | 'source'>; key: string }
   | { type: 'expired'; setup: Setup }
   | { type: 'halted'; dayPnl: number };
 
 const dayKey = (t: number) => Math.floor(t / 86_400_000);
 
 /**
- * Isolated paper sub-account for one bot. One position at a time, one resting order at a time.
+ * Isolated paper sub-account for one strategy on one market. One position at a time, one resting order at a time.
  * Every position carries a stop loss and a take profit — there is no way to open one without them.
  * Fill model is deliberately conservative: when a bar touches both stop and target, the stop wins.
  */
@@ -157,6 +157,7 @@ export class PaperBroker {
     const r = p.riskAmount > 0 ? pnl / p.riskAmount : 0;
     return {
       type: 'closed',
+      key: `${p.setupId}-${p.openedAt}`,
       trade: {
         side: p.side as Side,
         entry: p.entry,

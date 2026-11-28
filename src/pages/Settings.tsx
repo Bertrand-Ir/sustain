@@ -13,7 +13,7 @@ export function Settings() {
   const snap = useStore((s) => s.snap);
   const theme = useStore((s) => s.theme);
   const setTheme = useStore((s) => s.setTheme);
-  const [balance, setBalance] = useState(10000);
+  const [balance, setBalance] = useState(100);
   const [confirmReset, setConfirmReset] = useState(false);
   const [limit, setLimit] = useState(3);
   const a = snap?.account;
@@ -22,10 +22,10 @@ export function Settings() {
   const show = (id: string) => !hidden[`settings.${id}`];
   useEffect(() => {
     if (a) {
-      setBalance(a.startingBalance);
+      setBalance(a.strategyCapital);
       setLimit(a.rules.dailyLossLimitPct);
     }
-  }, [a?.startingBalance, a?.rules.dailyLossLimitPct]);
+  }, [a?.strategyCapital, a?.rules.dailyLossLimitPct]);
   if (!a) return null;
 
   return (
@@ -117,7 +117,7 @@ export function Settings() {
           <div className="panel-head">
             <ShieldCheck size={15} className="faint" />
             <h2>Risk rules</h2>
-            <span className="sub">Enforced by the engine on every bot</span>
+            <span className="sub">Enforced by the engine on every strategy and market</span>
             <div className="actions">
               <HideButton id="rules" />
             </div>
@@ -126,11 +126,11 @@ export function Settings() {
             <ul className="rules">
               <li>
                 <b>Risk per trade 0.5%–2%</b>
-                <span className="muted">Bot settings outside this range are clamped.</span>
+                <span className="muted">Strategy settings outside this range are clamped.</span>
               </li>
               <li>
                 <b>Leverage 1×–{a.rules.maxLeverage}×, isolated</b>
-                <span className="muted">Each bot trades only its own allocation. One bot can never touch another’s capital.</span>
+                <span className="muted">Every market trades only its own slice of its strategy’s money. One market can never touch another’s.</span>
               </li>
               <li>
                 <b>Stop loss and take profit on every trade</b>
@@ -143,7 +143,7 @@ export function Settings() {
             </ul>
             <div className="divider" />
             <div className="grid-2">
-              <Field label="Daily loss limit per bot" hint="A bot that loses this much of its balance in a UTC day halts until midnight. 0 disables.">
+              <Field label="Daily loss limit per market" hint="A market that loses this much of its share in a UTC day stops trading until midnight. 0 disables.">
                 <div className="row">
                   <div className="input-affix" style={{ width: 120 }}>
                     <input className="input num" type="number" min={0} max={20} step={0.5} value={limit} onChange={(e) => setLimit(Number(e.target.value))} />
@@ -179,11 +179,11 @@ export function Settings() {
             </div>
           </div>
           <div className="panel-body">
-            <Field label="Starting balance" hint="Resetting closes everything, deletes trades and the journal, and redeploys the three starter bots.">
+            <Field label="Starting money per strategy" hint="Resetting gives every strategy a fresh account with this amount, split evenly across its markets. Live trades and journal notes are deleted; backtests are kept.">
               <div className="row">
                 <div className="input-affix pre" style={{ width: 160 }}>
                   <span className="affix">$</span>
-                  <input className="input num" type="number" min={100} step={500} value={balance} onChange={(e) => setBalance(Number(e.target.value))} />
+                  <input className="input num" type="number" min={10} step={10} value={balance} onChange={(e) => setBalance(Number(e.target.value))} />
                 </div>
                 <button className="btn danger" onClick={() => setConfirmReset(true)}>
                   <RotateCcw size={14} /> Reset demo account
@@ -199,7 +199,7 @@ export function Settings() {
           <div className="panel-body row between">
             <Wordmark />
             <span className="row faint" style={{ fontSize: 12, gap: 6 }}>
-              Paper trading on live Binance market data · v0.1
+              Paper trading on live Binance market data · v0.2
               <HideButton id="about" />
             </span>
           </div>
@@ -209,7 +209,7 @@ export function Settings() {
       {confirmReset && (
         <Confirm
           title="Reset the demo account?"
-          message={`All bots, positions, trades and journal notes are deleted. You start over with ${money(balance, 0)}. This can’t be undone.`}
+          message={`All positions, live trades and journal notes are deleted, and every strategy starts again with ${money(balance, 0)}. This can’t be undone.`}
           confirm="Reset everything"
           danger
           onConfirm={() => act(() => api.reset(balance), 'Demo account reset')}

@@ -4,15 +4,30 @@ import { BreakoutRetest, breakoutRetestMeta } from './breakoutRetest.js';
 import { LiquiditySweep, liquiditySweepMeta } from './liquiditySweep.js';
 import { TrendPullback, trendPullbackMeta } from './trendPullback.js';
 
-export const STRATEGIES: StrategyMeta[] = [trendPullbackMeta, breakoutRetestMeta, liquiditySweepMeta];
+/**
+ * Every strategy Sustain knows about. To add one:
+ *   1. create `myStrategy.ts` next to this file: a `StrategyMeta` plus a class extending `Strategy`
+ *   2. add one line below
+ * On the next start it appears in the app with its own $100, trades every coin × timeframe on
+ * paper, and is backtested on all of them automatically.
+ */
+const REGISTRY: { meta: StrategyMeta; create: (params: ParamValues) => Strategy }[] = [
+  { meta: trendPullbackMeta, create: (p) => new TrendPullback(p) },
+  { meta: breakoutRetestMeta, create: (p) => new BreakoutRetest(p) },
+  { meta: liquiditySweepMeta, create: (p) => new LiquiditySweep(p) },
+];
+
+export const STRATEGIES: StrategyMeta[] = REGISTRY.map((r) => r.meta);
+
+export const isStrategy = (id: unknown): id is StrategyId => REGISTRY.some((r) => r.meta.id === id);
 
 export function getMeta(id: StrategyId): StrategyMeta {
-  const m = STRATEGIES.find((s) => s.id === id);
-  if (!m) throw new Error(`Unknown strategy ${id}`);
-  return m;
+  const r = REGISTRY.find((x) => x.meta.id === id);
+  if (!r) throw new Error(`Unknown strategy ${id}`);
+  return r.meta;
 }
 
-/** Merge params with defaults and clamp everything to the spec (global risk rules live in the spec). */
+/** Merge params with defaults and clamp everything to the spec and the global risk rules. */
 export function normalizeParams(id: StrategyId, input: ParamValues | undefined, rules?: { minRiskPct: number; maxRiskPct: number; maxLeverage: number }): ParamValues {
   const meta = getMeta(id);
   const out: ParamValues = { ...meta.defaults };
@@ -36,12 +51,7 @@ export function normalizeParams(id: StrategyId, input: ParamValues | undefined, 
 }
 
 export function createStrategy(id: StrategyId, params: ParamValues): Strategy {
-  switch (id) {
-    case 'trend-pullback':
-      return new TrendPullback(params);
-    case 'breakout-retest':
-      return new BreakoutRetest(params);
-    case 'liquidity-sweep':
-      return new LiquiditySweep(params);
-  }
+  const r = REGISTRY.find((x) => x.meta.id === id);
+  if (!r) throw new Error(`Unknown strategy ${id}`);
+  return r.create(params);
 }

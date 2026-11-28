@@ -41,7 +41,7 @@ export function runBacktest(input: BacktestInput): BacktestResult {
         trades.push({
           ...e.trade,
           id: `bt-${seq++}`,
-          botId: 'backtest',
+          scenarioId: 'backtest',
           strategyId: input.strategyId,
           symbol: input.symbol,
           timeframe: input.timeframe,

@@ -4,6 +4,8 @@ export type Side = 'long' | 'short';
 export type Timeframe = '1m' | '5m' | '15m' | '1h' | '4h' | '1d';
 export const TIMEFRAMES: Timeframe[] = ['1m', '5m', '15m', '1h', '4h', '1d'];
 export const SYMBOLS = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT', 'DOGEUSDT', 'AVAXUSDT', 'LINKUSDT'] as const;
+/** Every strategy is run (live on paper, and backtested) on every coin × these timeframes. */
+export const GRID_TIMEFRAMES: Timeframe[] = ['5m', '15m', '1h', '4h', '1d'];
 
 export const TF_MS: Record<Timeframe, number> = {
   '1m': 60_000,
@@ -23,7 +25,8 @@ export interface Candle {
   v: number;
 }
 
-export type StrategyId = 'trend-pullback' | 'breakout-retest' | 'liquidity-sweep';
+/** Strategies are registered in server/engine/strategies/index.ts; new ones appear automatically. */
+export type StrategyId = string;
 
 /* ---------- Analysis overlays: everything the bot "sees", drawn on the chart ---------- */
 
@@ -137,7 +140,7 @@ export type Emotion = 'calm' | 'confident' | 'anxious' | 'fomo' | 'greedy' | 'fr
 
 export interface Trade {
   id: string;
-  botId: string;
+  scenarioId: string;
   strategyId: StrategyId;
   symbol: string;
   timeframe: Timeframe;
@@ -188,7 +191,6 @@ export interface EquityPoint {
 }
 
 export interface BacktestResult {
-  botId?: string;
   strategyId: StrategyId;
   symbol: string;
   timeframe: Timeframe;
@@ -204,63 +206,91 @@ export interface BacktestResult {
   durationMs: number;
 }
 
-export type BotStatus = 'paused' | 'warming' | 'watching' | 'armed' | 'in-position' | 'halted' | 'error';
-
-export interface BotConfig {
-  id: string;
-  name: string;
-  strategyId: StrategyId;
-  symbol: string;
-  timeframe: Timeframe;
-  params: ParamValues;
-  allocation: number; // capital assigned from the demo pool (deposits net of withdrawals)
-  enabled: boolean;
-  createdAt: number;
+/** The handful of numbers that matter for comparing markets. */
+export interface MetricsLite {
+  trades: number;
+  wins: number;
+  winRate: number;
+  expectancyR: number;
+  netPnl: number;
+  returnPct: number;
+  profitFactor: number;
+  maxDrawdownPct: number;
 }
 
-export interface BotState {
-  id: string;
-  status: BotStatus;
-  statusText: string;
-  balance: number; // realized cash of the sub-account
-  equity: number; // balance + unrealized
-  unrealized: number;
-  lastPrice: number | null;
-  position: Position | null;
-  pending: Setup | null;
-  checklist: ChecklistItem[];
-  metrics: Metrics;
-  equityCurve: EquityPoint[];
-  dayPnl: number;
-  halted: boolean;
-  lastCandleAt: number | null;
-}
-
-export interface BotView {
-  config: BotConfig;
-  state: BotState;
-  backtest: BacktestSummary | null;
-}
-
-export interface BacktestSummary {
-  metrics: Metrics;
-  equity: EquityPoint[];
+/** Stored result of the automatic backtest of one strategy on one market. */
+export interface BacktestCell extends MetricsLite {
   candles: number;
   from: number;
   to: number;
   ranAt: number;
-  running?: boolean;
+  paramsKey: string;
+  /** Sums of winning and losing R, so profit factor can be combined across markets. */
+  sumWinR: number;
+  sumLossR: number;
+  /** Equity sampled to ~24 points, for sparklines. */
+  curve: number[];
+}
+
+export type ScenarioStatus = 'paused' | 'warming' | 'watching' | 'armed' | 'in-position' | 'halted' | 'error';
+
+/** One strategy running on one market (coin × timeframe) with its own isolated slice of capital. */
+export interface ScenarioView {
+  id: string;
+  symbol: string;
+  timeframe: Timeframe;
+  status: ScenarioStatus;
+  statusText: string;
+  capital: number;
+  balance: number;
+  equity: number;
+  unrealized: number;
+  lastPrice: number | null;
+  position: Position | null;
+  pending: Setup | null;
+  live: MetricsLite;
+  backtest: BacktestCell | null;
+}
+
+export interface StrategyBacktestSummary {
+  trades: number;
+  expectancyR: number; // trade-weighted across markets
+  winRate: number;
+  profitFactor: number;
+  marketsTested: number;
+  marketsWithEdge: number; // ≥ 10 trades and expectancy > +0.10R
+  done: number;
+  total: number;
+  running: boolean;
+  ranAt: number | null;
+}
+
+export interface StrategyView {
+  id: StrategyId;
+  enabled: boolean;
+  params: ParamValues;
+  createdAt: number;
+  capital: number;
+  equity: number;
+  unrealized: number;
+  dayPnl: number;
+  live: Metrics;
+  equityCurve: EquityPoint[];
+  backtest: StrategyBacktestSummary;
+  openPositions: number;
+  pendingOrders: number;
+  scenarios: ScenarioView[];
 }
 
 export interface AccountView {
-  startingBalance: number;
   createdAt: number;
-  pool: number; // unallocated cash
-  allocated: number;
-  equity: number; // pool + sum(bot equity)
+  strategyCapital: number; // starting capital given to each strategy
+  startingBalance: number; // sum over strategies
+  equity: number;
   realizedPnl: number;
   unrealizedPnl: number;
   dayPnl: number;
+  openPositions: number;
   engineRunning: boolean;
   makerFee: number;
   takerFee: number;
@@ -271,7 +301,7 @@ export interface GlobalRules {
   minRiskPct: number;
   maxRiskPct: number;
   maxLeverage: number;
-  dailyLossLimitPct: number; // per bot; halts the bot for the day
+  dailyLossLimitPct: number; // per market; halts that market for the day
   requireStops: true;
   isolatedMargin: true;
 }
@@ -279,14 +309,15 @@ export interface GlobalRules {
 export interface LogEvent {
   id: string;
   t: number;
-  botId: string | null;
+  strategyId: string | null;
+  scenarioId: string | null;
   level: 'info' | 'signal' | 'trade' | 'win' | 'loss' | 'warn';
   message: string;
 }
 
 export interface Snapshot {
   account: AccountView;
-  bots: BotView[];
+  strategies: StrategyView[];
   log: LogEvent[];
   feed: { connected: boolean; streams: number };
 }
@@ -295,6 +326,8 @@ export interface Snapshot {
 
 export type ServerMessage =
   | { type: 'snapshot'; data: Snapshot }
+  /** Between snapshots: latest price and unrealized P&L of every open position, keyed by market id. */
+  | { type: 'tick'; data: { t: number; prices: Record<string, [price: number, unrealized: number]> } }
   | { type: 'log'; data: LogEvent }
   | { type: 'candle'; data: { symbol: string; timeframe: Timeframe; candle: Candle; closed: boolean } };
 

@@ -1,8 +1,8 @@
 # Sustain
 
-A strategy arena and paper-trading bot for crypto. Run several strategies side by side on a demo
-account, compare live results with backtests, and only move to a live account once a strategy has
-shown an edge.
+A strategy lab and paper-trading bot for crypto. Every strategy trades all 8 coins on 5 timeframes
+(40 markets) on paper with its own $100, and is backtested on the same 40 markets, so you can see
+exactly where each one has an edge before moving to a live account.
 
 ## Run it
 
@@ -36,7 +36,7 @@ is 744 hours). Two limits matter:
    ```
 2. **Create the database.** Go to [console.upstash.com](https://console.upstash.com), choose Redis, and create a database (free plan, region Frankfurt). Open its **REST API** section and copy `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN`.
 3. **Create the service.** In [dashboard.render.com](https://dashboard.render.com), choose **New → Blueprint** and pick the repo. Render reads `render.yaml`. When asked, fill in:
-   - `SUSTAIN_PASSWORD`: the password that locks your terminal. Without it, anyone with the URL can control your bots.
+   - `SUSTAIN_PASSWORD`: the password that locks your terminal. Without it, anyone with the URL can control your strategies.
    - `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` from step 2.
 4. **Wait for the deploy.** Then open `https://<service>.onrender.com` and unlock it with your password.
 5. **Turn on the backup pinger.** In the GitHub repo, go to **Settings → Secrets and variables → Actions → Variables** and add `SUSTAIN_URL` = `https://<service>.onrender.com`.
@@ -50,7 +50,8 @@ US-based IPs. Keep it outside the US.
 |---|---|---|
 | `SUSTAIN_PASSWORD` | none (open) | Locks the UI and API. `/api/health` stays public for pings. |
 | `UPSTASH_REDIS_REST_URL` / `_TOKEN` | none (file storage) | Persistent storage on hosts without a disk. |
-| `SAVE_INTERVAL_SECONDS` | `20` | Minimum gap between Upstash writes. Keeps usage around 130k commands a month, within the 500k free limit. |
+| `SAVE_INTERVAL_SECONDS` | `30` | Minimum gap between saves of the account state to Upstash. About 90k commands and 3 GB a month, inside the free 500k commands and 10 GB. |
+| `STORAGE_PREFIX` | `sustain` | Prefix of the Upstash keys (`sustain:core`, `sustain:trades`, `sustain:backtests`). |
 | `KEEPALIVE_URL` | `RENDER_EXTERNAL_URL` | Public URL to ping. Set it on hosts other than Render. |
 | `KEEPALIVE_MINUTES` | `10` | Ping interval (1–14). |
 | `KEEPALIVE` | on | Set to `off` to disable. |
@@ -70,27 +71,40 @@ from the engine and are never served stale.
 
 | Screen | Purpose |
 |---|---|
-| **Terminal** | Live chart of the selected bot with what it sees drawn on it (structure, BOS/CHoCH, demand/supply zones, fair value gaps, liquidity pools, sweeps, entry/stop/target). The right panel shows the entry checklist, the open position or resting order, and live vs backtest stats. The bottom panel shows the bot's activity log, positions and orders, and history. |
-| **Strategy Arena** | How capital is split across bots, a return race (live or backtest), and a leaderboard. Also go-live gates for each bot. |
-| **Backtest Lab** | Replays any strategy, market, timeframe and parameter set through the same engine code the live bots run. You can deploy the result as a bot. |
-| **Journal** | The 90-day path (Demo, then Small live, then Scale). A count toward 100 logged trades, a replay chart of each trade, emotion tags, notes, and a review status. |
-| **Settings** | Theme, risk rules, the daily loss limit, fees, and a demo account reset. |
+| **Strategies** | The home page. One row per strategy: its paper account, live trades, a thumbnail of its backtest on all 40 markets, where it works best, and a verdict. |
+| **Strategy → Overview** | A plain-language summary, live vs backtest side by side, the go-live checklist, the paper account curve, and the markets where it works (and where to avoid it). |
+| **Strategy → Markets** | A coin × timeframe grid coloured by result (backtest or live; average per trade, return, win rate or trade count). Click a square for that market's numbers. |
+| **Strategy → Live** | Pick a coin and timeframe to see the chart with everything the strategy sees drawn on it, its entry checklist, open position or order, and activity. |
+| **Strategy → Backtest** | Replay the strategy on any coin, timeframe and settings. If a setting does better, apply it to the strategy in one click. |
+| **Strategy → Journal** | Every closed trade of that strategy with a replay chart, emotion tags, notes and a review status, plus progress toward 100 trades and 30 days. |
+| **Strategy → Rules & settings** | The rules in order, the settings (risk, target, leverage, logic), pause/resume, and a reset of its paper account. |
+| **Settings** | Theme, install, risk rules, daily loss limit, fees, and a reset of the whole demo account. |
+
+Panels on the Live, Backtest and Journal tabs can be resized by dragging the gaps between them and hidden from their header; the Layout button in the top bar brings them back.
+
+## Adding a strategy
+
+1. Create `server/engine/strategies/myStrategy.ts` exporting a `StrategyMeta` (name, two-letter tag, rules, settings) and a class extending `Strategy` (see the existing three).
+2. Add one line to the registry in `server/engine/strategies/index.ts`.
+3. Deploy. On start it gets its own $100 (split evenly over the 40 markets), starts paper trading all of them, and its 40 backtests run in the background.
 
 ## Engine
 
-- **Market data:** Binance public market-data endpoints (`data-api.binance.vision`, websocket
-  `data-stream.binance.vision`). No API keys, read-only.
+- **Market data:** Binance public market-data endpoints (`data-api.binance.vision`, and one combined
+  websocket on `data-stream.binance.vision`). No API keys, read-only.
+- **The grid:** 8 coins × 5m, 15m, 1h, 4h, 1d. 1m is left out of live trading: fees swallow most edges there and it would multiply server load; it is still available on the Backtest tab.
 - **Strategies** (`server/engine/strategies/`) are incremental state machines that receive one closed
-  candle at a time. They do this the same way in backtests and live, so there is no lookahead.
+  candle at a time, the same way in backtests and live, so there is no lookahead.
   - *Trend Pullback:* trend confirmed by consecutive close-based breaks of structure. A zone at the origin of the impulse, a sweep of internal liquidity, then entry when price comes back into the zone.
   - *Breakout Retest:* boxed consolidation, a momentum breakout with the EMA-200 trend filter, the fair value gap it leaves, and entry on the retest at the gap's 50% level.
   - *Liquidity Sweep Reversal:* a wick through swing or equal highs/lows that closes back inside, a market-structure shift, then entry when price returns to the sweep zone.
-- **Paper broker** (`server/engine/broker.ts`): isolated sub-account per bot, one position at a time,
+- **Paper broker** (`server/engine/broker.ts`): an isolated sub-account per strategy per market, one position at a time,
   limit entries, and a stop and target on every trade. Maker fees apply to entries and targets; taker fees plus slippage apply to stops. If a bar hits both the stop and the target, it counts as a loss.
-- **Risk rules:** risk per trade is clamped to 0.5–2% and leverage to 1–3×. A daily loss limit halts a bot until 00:00 UTC.
-- **State** is saved to `data/sustain.json`. After a restart, each bot replays any candles it missed through the broker before going live again.
+- **Automatic backtests:** every market of every strategy is backtested in the background (≈ 17 days of 5m up to ≈ 2.7 years of 1d), refreshed daily and after any settings or fee change.
+- **Risk rules:** risk per trade is clamped to 0.5–2% and leverage to 1–3×. A daily loss limit pauses a market until 00:00 UTC.
+- **State** is saved in three parts (account state, trades, backtests) to `data/` locally or to Upstash. After a restart, every market replays any candles it missed through the broker before going live again.
 
 ## Going live
 
 This build trades on paper only. The broker interface (`place`, `cancel`, `process`, `close`) is
-where a real exchange adapter would plug in. Only do that once a bot passes its go-live gates.
+where a real exchange adapter would plug in. Only do that once a strategy passes its go-live checks on the markets you want to trade.

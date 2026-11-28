@@ -1,7 +1,7 @@
 import { X } from 'lucide-react';
 import { useEffect, useRef, type ReactNode } from 'react';
-import type { BotStatus, StrategyId } from '../../shared/types';
-import { STRATEGY_STYLE } from '../lib/strategy';
+import type { ScenarioStatus, StrategyId } from '../../shared/types';
+import { useStrategyStyle } from '../lib/strategy';
 
 export function Switch({ on, onChange, label, disabled }: { on: boolean; onChange: (v: boolean) => void; label?: string; disabled?: boolean }) {
   return (
@@ -36,7 +36,7 @@ export function Tabs<T extends string>({ value, tabs, onChange, right }: { value
 }
 
 export function StrategyTag({ id, size = 22 }: { id: StrategyId; size?: number }) {
-  const s = STRATEGY_STYLE[id];
+  const s = useStrategyStyle(id);
   return (
     <span className="strategy-tag" style={{ background: s.color, width: size, height: size, fontSize: size * 0.45 }} aria-label={s.name}>
       {s.short}
@@ -44,7 +44,7 @@ export function StrategyTag({ id, size = 22 }: { id: StrategyId; size?: number }
   );
 }
 
-const STATUS: Record<BotStatus, { label: string; cls: string; pulse?: boolean }> = {
+const STATUS: Record<ScenarioStatus, { label: string; cls: string; pulse?: boolean }> = {
   paused: { label: 'Paused', cls: '' },
   warming: { label: 'Warming up', cls: 'info', pulse: true },
   watching: { label: 'Watching', cls: 'info', pulse: true },
@@ -54,7 +54,7 @@ const STATUS: Record<BotStatus, { label: string; cls: string; pulse?: boolean }>
   error: { label: 'Error', cls: 'down' },
 };
 
-export function StatusPill({ status }: { status: BotStatus }) {
+export function StatusPill({ status }: { status: ScenarioStatus }) {
   const s = STATUS[status];
   return (
     <span className={`pill ${s.cls}`}>

@@ -6,13 +6,12 @@ import { LockScreen } from './components/LockScreen';
 import { Sidebar, Toasts, TopBar, UpdateBanner } from './components/Shell';
 import { registerPwa } from './lib/pwa';
 import { boot, useStore } from './lib/store';
-import { Arena } from './pages/Arena';
-import { Journal } from './pages/Journal';
-import { Lab } from './pages/Lab';
 import { Settings } from './pages/Settings';
-import { Terminal } from './pages/Terminal';
+import { Strategies } from './pages/Strategies';
+import { StrategyPage } from './pages/strategy/StrategyPage';
 import './styles.css';
 import './pages.css';
+import './strategy.css';
 import './responsive.css';
 
 function App() {
@@ -24,10 +23,8 @@ function App() {
       <Sidebar />
       <TopBar />
       <main className={`main route-${route}`}>
-        {route === 'terminal' && <Terminal />}
-        {route === 'arena' && <Arena />}
-        {route === 'lab' && <Lab />}
-        {route === 'journal' && <Journal />}
+        {route === 'strategies' && <Strategies />}
+        {route === 'strategy' && <StrategyPage />}
         {route === 'settings' && <Settings />}
       </main>
       <Toasts />

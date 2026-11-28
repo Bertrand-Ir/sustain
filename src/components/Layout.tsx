@@ -1,10 +1,9 @@
 import { EyeOff, PanelsTopLeft, RotateCcw } from 'lucide-react';
 import { Children, isValidElement, useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactElement, type ReactNode } from 'react';
 import { Group, Panel, Separator, useDefaultLayout } from 'react-resizable-panels';
-import { layoutStorage, mobileHeightKey, PANELS, useHiddenCount, useLayout } from '../lib/layout';
-import { useStore } from '../lib/store';
+import { layoutStorage, mobileHeightKey, PAGE_TITLES, PANELS, useHiddenCount, useLayout, usePage } from '../lib/layout';
 import { useIsMobile } from '../lib/useMedia';
-import { TITLES } from './Shell';
+
 import { Empty, Switch } from './ui';
 
 interface PaneProps {
@@ -39,7 +38,7 @@ export function Split({
   children: ReactNode;
   className?: string;
 }) {
-  const route = useStore((s) => s.route);
+  const route = usePage();
   const mobile = useIsMobile();
   const version = useLayout((s) => s.version);
   const panes = Children.toArray(children).filter(isValidElement) as ReactElement<PaneProps>[];
@@ -73,7 +72,7 @@ export function Pane({ id, children, defaultSize, minSize, maxSize, mobileHeight
 }
 
 function MobilePane({ id, height, className, style, children }: { id: string; height?: string; className?: string; style?: CSSProperties; children: ReactNode }) {
-  const route = useStore((s) => s.route);
+  const route = usePage();
   const version = useLayout((s) => s.version);
   const key = mobileHeightKey(route, id);
   const read = () => Number(localStorage.getItem(key)) || null;
@@ -121,9 +120,9 @@ function MobilePane({ id, height, className, style, children }: { id: string; he
 
 /** The small "hide" icon in a panel header. Hidden panels come back from the Layout menu. */
 export function HideButton({ id, className }: { id: string; className?: string }) {
-  const route = useStore((s) => s.route);
+  const route = usePage();
   const setHidden = useLayout((s) => s.setHidden);
-  const label = PANELS[route].find((p) => p.id === id)?.label ?? 'panel';
+  const label = (PANELS[route] ?? []).find((p) => p.id === id)?.label ?? 'panel';
   return (
     <button className={`icon-btn sm hide-btn ${className ?? ''}`} onClick={() => setHidden(route, id, true)} aria-label={`Hide ${label}`} data-tip="Hide panel" data-tip-pos="bottom">
       <EyeOff size={14} />
@@ -133,7 +132,7 @@ export function HideButton({ id, className }: { id: string; className?: string }
 
 /** Top-bar menu: show or hide each section of the current page, or reset the page layout. */
 export function LayoutMenu() {
-  const route = useStore((s) => s.route);
+  const route = usePage();
   const hidden = useLayout((s) => s.hidden);
   const setHidden = useLayout((s) => s.setHidden);
   const reset = useLayout((s) => s.reset);
@@ -154,6 +153,7 @@ export function LayoutMenu() {
   }, [open]);
   useEffect(() => setOpen(false), [route]);
 
+  if (!PANELS[route]) return null;
   return (
     <div className="layout-menu" ref={root}>
       <button className={`icon-btn ${open ? 'on' : ''}`} onClick={() => setOpen(!open)} aria-label="Page layout" aria-expanded={open} aria-haspopup="dialog" data-tip={open ? undefined : 'Layout'} data-tip-pos="bottom">
@@ -161,13 +161,13 @@ export function LayoutMenu() {
         {count > 0 && <span className="badge num">{count}</span>}
       </button>
       {open && (
-        <div className="popover" role="dialog" aria-label={`${TITLES[route]} layout`}>
+        <div className="popover" role="dialog" aria-label={`${PAGE_TITLES[route] ?? ''} layout`}>
           <div className="popover-head">
-            <b>{TITLES[route]} panels</b>
+            <b>{PAGE_TITLES[route]} panels</b>
             <span className="faint">{route === 'settings' ? 'Show or hide sections' : 'Drag the gaps between panels to resize'}</span>
           </div>
           <ul className="popover-list">
-            {PANELS[route].map((p) => {
+            {(PANELS[route] ?? []).map((p) => {
               const on = !hidden[`${route}.${p.id}`];
               return (
                 <li key={p.id}>
@@ -190,7 +190,7 @@ export function LayoutMenu() {
 
 /** Shown when every section of a page is hidden. */
 export function AllHidden() {
-  const route = useStore((s) => s.route);
+  const route = usePage();
   const reset = useLayout((s) => s.reset);
   return (
     <div className="panel" style={{ flex: 1, minHeight: 260 }}>

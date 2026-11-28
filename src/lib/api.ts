@@ -1,4 +1,4 @@
-import type { BacktestResult, BotConfig, Candle, Overlays, ChecklistItem, ParamValues, StrategyId, StrategyMeta, Timeframe, Trade } from '../../shared/types';
+import type { BacktestResult, Candle, ChecklistItem, LogEvent, Overlays, ParamValues, StrategyMeta, Timeframe, Trade } from '../../shared/types';
 
 const KEY = 'sustain.key';
 export const getKey = () => localStorage.getItem(KEY) ?? '';
@@ -27,24 +27,33 @@ export interface Meta {
   strategies: StrategyMeta[];
   symbols: string[];
   timeframes: Timeframe[];
+  gridTimeframes: Timeframe[];
+  backtestCandles: Record<Timeframe, number>;
+  edge: { minTrades: number; minExpectancyR: number };
 }
+
+export interface Analysis {
+  overlays: Overlays;
+  checklist: ChecklistItem[];
+  warming: boolean;
+  notes: LogEvent[];
+}
+
+const enc = encodeURIComponent;
 
 export const api = {
   meta: () => req<Meta>('GET', '/api/meta'),
-  candles: (symbol: string, tf: Timeframe, limit = 1000, end?: number) =>
-    req<Candle[]>('GET', `/api/candles?symbol=${symbol}&tf=${tf}&limit=${limit}${end ? `&end=${end}` : ''}`),
-  analysis: (botId: string) => req<{ overlays: Overlays; checklist: ChecklistItem[]; warming: boolean }>('GET', `/api/bots/${botId}/analysis`),
-  createBot: (b: { strategyId: StrategyId; symbol: string; timeframe: Timeframe; allocation: number; name?: string; params?: ParamValues }) => req<BotConfig>('POST', '/api/bots', b),
-  updateBot: (id: string, patch: Partial<Pick<BotConfig, 'name' | 'enabled' | 'params' | 'symbol' | 'timeframe'>>) => req<BotConfig>('PATCH', `/api/bots/${id}`, patch),
-  deleteBot: (id: string) => req('DELETE', `/api/bots/${id}`),
-  allocate: (id: string, amount: number) => req('POST', `/api/bots/${id}/allocate`, { amount }),
-  closePosition: (id: string) => req('POST', `/api/bots/${id}/close`, {}),
-  cancelOrder: (id: string) => req('POST', `/api/bots/${id}/cancel`, {}),
-  rerunBacktest: (id: string) => req('POST', `/api/bots/${id}/backtest`, {}),
-  backtest: (b: { strategyId: StrategyId; symbol: string; timeframe: Timeframe; params: ParamValues; candles: number; capital: number }) => req<BacktestResult>('POST', '/api/backtest', b),
+  candles: (symbol: string, tf: Timeframe, limit = 1000, end?: number) => req<Candle[]>('GET', `/api/candles?symbol=${symbol}&tf=${tf}&limit=${limit}${end ? `&end=${end}` : ''}`),
+  analysis: (scenarioId: string) => req<Analysis>('GET', `/api/scenarios/${enc(scenarioId)}/analysis`),
+  closePosition: (scenarioId: string) => req('POST', `/api/scenarios/${enc(scenarioId)}/close`, {}),
+  cancelOrder: (scenarioId: string) => req('POST', `/api/scenarios/${enc(scenarioId)}/cancel`, {}),
+  updateStrategy: (id: string, patch: { enabled?: boolean; params?: ParamValues }) => req('PATCH', `/api/strategies/${enc(id)}`, patch),
+  resetStrategy: (id: string) => req('POST', `/api/strategies/${enc(id)}/reset`, {}),
+  rerunBacktests: (id: string) => req('POST', `/api/strategies/${enc(id)}/backtests`, {}),
+  backtest: (b: { strategyId: string; symbol: string; timeframe: Timeframe; params: ParamValues; candles: number; capital: number }) => req<BacktestResult>('POST', '/api/backtest', b),
   trades: () => req<Trade[]>('GET', '/api/trades'),
-  annotate: (id: string, patch: Partial<Pick<Trade, 'note' | 'emotion' | 'reviewed'>>) => req<Trade>('PATCH', `/api/trades/${id}`, patch),
+  annotate: (id: string, patch: Partial<Pick<Trade, 'note' | 'emotion' | 'reviewed'>>) => req<Trade>('PATCH', `/api/trades/${enc(id)}`, patch),
   setEngine: (running: boolean) => req('POST', '/api/engine', { running }),
   updateAccount: (patch: { makerFee?: number; takerFee?: number; dailyLossLimitPct?: number }) => req('PATCH', '/api/account', patch),
-  reset: (startingBalance: number) => req('POST', '/api/account/reset', { startingBalance }),
+  reset: (strategyCapital: number) => req('POST', '/api/account/reset', { strategyCapital }),
 };

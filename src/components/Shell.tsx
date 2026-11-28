@@ -1,49 +1,34 @@
-import { BookOpenText, CandlestickChart, CircleAlert, CircleCheck, FlaskConical, Info, Moon, Power, RefreshCw, Settings2, Sun, Swords, TriangleAlert, X } from 'lucide-react';
+import { CircleAlert, CircleCheck, Info, LayoutList, Moon, Power, RefreshCw, Settings2, Sun, TriangleAlert, X } from 'lucide-react';
 import { useState } from 'react';
 import { api } from '../lib/api';
 import { money, signedMoney, signedPct, tone } from '../lib/format';
 import { usePwa } from '../lib/pwa';
-import { act, useStore, type Route } from '../lib/store';
+import { act, useStore } from '../lib/store';
+import { styleOf } from '../lib/strategy';
 import { LayoutMenu } from './Layout';
 import { LogoMark } from './Logo';
 import { Confirm } from './ui';
-
-const NAV: { route: Route; label: string; short: string; icon: typeof Swords }[] = [
-  { route: 'terminal', label: 'Terminal', short: 'Terminal', icon: CandlestickChart },
-  { route: 'arena', label: 'Strategy Arena', short: 'Arena', icon: Swords },
-  { route: 'lab', label: 'Backtest Lab', short: 'Lab', icon: FlaskConical },
-  { route: 'journal', label: 'Journal', short: 'Journal', icon: BookOpenText },
-];
-
-export const TITLES: Record<Route, string> = {
-  terminal: 'Terminal',
-  arena: 'Strategy Arena',
-  lab: 'Backtest Lab',
-  journal: 'Journal',
-  settings: 'Settings',
-};
 
 export function Sidebar() {
   const route = useStore((s) => s.route);
   const go = useStore((s) => s.go);
   const theme = useStore((s) => s.theme);
   const setTheme = useStore((s) => s.setTheme);
+  const onStrategies = route === 'strategies' || route === 'strategy';
   return (
     <nav className="sidebar" aria-label="Main">
-      <button className="logo-btn" onClick={() => go('terminal')} aria-label="Sustain home">
+      <button className="logo-btn" onClick={() => go('strategies')} aria-label="Sustain home">
         <LogoMark size={30} />
       </button>
-      {NAV.map((n) => (
-        <button key={n.route} className={`nav-btn ${route === n.route ? 'active' : ''}`} onClick={() => go(n.route)} data-tip={n.label} aria-label={n.label} aria-current={route === n.route ? 'page' : undefined}>
-          <n.icon size={19} strokeWidth={1.8} />
-          <span className="nav-label">{n.short}</span>
-        </button>
-      ))}
+      <button className={`nav-btn ${onStrategies ? 'active' : ''}`} onClick={() => go('strategies')} data-tip="Strategies" aria-label="Strategies" aria-current={onStrategies ? 'page' : undefined}>
+        <LayoutList size={19} strokeWidth={1.8} />
+        <span className="nav-label">Strategies</span>
+      </button>
       <div className="spacer" />
       <button className="nav-btn hide-xs" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')} data-tip={theme === 'dark' ? 'Light mode' : 'Dark mode'} aria-label="Toggle theme">
         {theme === 'dark' ? <Sun size={18} strokeWidth={1.8} /> : <Moon size={18} strokeWidth={1.8} />}
       </button>
-      <button className={`nav-btn ${route === 'settings' ? 'active' : ''}`} onClick={() => go('settings')} data-tip="Settings" aria-label="Settings">
+      <button className={`nav-btn ${route === 'settings' ? 'active' : ''}`} onClick={() => go('settings')} data-tip="Settings" aria-label="Settings" aria-current={route === 'settings' ? 'page' : undefined}>
         <Settings2 size={19} strokeWidth={1.8} />
         <span className="nav-label">Settings</span>
       </button>
@@ -53,6 +38,8 @@ export function Sidebar() {
 
 export function TopBar() {
   const route = useStore((s) => s.route);
+  const strategyId = useStore((s) => s.strategyId);
+  const metas = useStore((s) => s.meta?.strategies);
   const snap = useStore((s) => s.snap);
   const socket = useStore((s) => s.socket);
   const [confirmStop, setConfirmStop] = useState(false);
@@ -60,7 +47,7 @@ export function TopBar() {
   const totalPnl = a ? a.equity - a.startingBalance : 0;
   const live = socket === 'open' && snap?.feed.connected;
   const running = a?.engineRunning ?? false;
-  const openPositions = snap?.bots.filter((b) => b.state.position).length ?? 0;
+  const title = route === 'settings' ? 'Settings' : route === 'strategy' && strategyId ? styleOf(metas, strategyId).name : 'Strategies';
 
   return (
     <header className="topbar">
@@ -68,7 +55,7 @@ export function TopBar() {
         <span className="show-xs">
           <LogoMark size={26} />
         </span>
-        <h1 className="hide-xs">{TITLES[route]}</h1>
+        <h1 className="hide-xs ellipsis">{title}</h1>
         <span className="pill demo">DEMO</span>
       </div>
       {a && (
@@ -82,7 +69,7 @@ export function TopBar() {
             <span className={`v num ${tone(totalPnl)}`}>
               {signedMoney(totalPnl)}{' '}
               <span className="hide-xs" style={{ fontWeight: 500, fontSize: 12 }}>
-                {signedPct((totalPnl / a.startingBalance) * 100)}
+                {signedPct(a.startingBalance ? (totalPnl / a.startingBalance) * 100 : 0)}
               </span>
             </span>
           </div>
@@ -91,23 +78,23 @@ export function TopBar() {
             <span className={`v num ${tone(a.dayPnl)}`}>{signedMoney(a.dayPnl)}</span>
           </div>
           <div className="kpi hide-sm">
-            <span className="k">Unrealized</span>
-            <span className={`v num ${tone(a.unrealizedPnl)}`}>{signedMoney(a.unrealizedPnl)}</span>
-          </div>
-          <div className="kpi hide-sm">
-            <span className="k">Unallocated</span>
-            <span className="v num">{money(a.pool, 0)}</span>
+            <span className="k">Open positions</span>
+            <span className="v num">{a.openPositions}</span>
           </div>
         </div>
       )}
       <div className="right">
         <LayoutMenu />
-        <span className={`pill ${live ? 'up' : socket === 'connecting' ? 'info' : 'down'}`} title={live ? `${snap?.feed.streams} market streams` : 'Reconnecting'}>
+        <span className={`pill ${live ? 'up' : socket === 'connecting' ? 'info' : 'down'}`} title={live ? `${snap?.feed.streams} live market streams` : 'Reconnecting'}>
           <span className={`dot ${live ? 'pulse' : ''}`} />
           <span className="hide-xs">{live ? 'Live data' : socket === 'connecting' ? 'Connecting' : 'Offline'}</span>
         </span>
         {a && (
-          <button className={`btn sm ${running ? '' : 'primary'}`} onClick={() => (running ? setConfirmStop(true) : act(() => api.setEngine(true), 'Engine started'))} title={running ? 'Stop taking new trades' : 'Start taking trades'}>
+          <button
+            className={`btn sm ${running ? '' : 'primary'}`}
+            onClick={() => (running ? setConfirmStop(true) : act(() => api.setEngine(true), 'Engine started'))}
+            title={running ? 'Stop taking new trades' : 'Start taking trades'}
+          >
             <Power size={14} />
             <span className="hide-xs">{running ? 'Engine on' : 'Start engine'}</span>
             {running && <span className="dot" style={{ width: 6, height: 6, borderRadius: 3, background: 'var(--up)' }} />}
@@ -119,8 +106,8 @@ export function TopBar() {
           title="Stop the engine?"
           message={
             <>
-              All bots stop taking new trades and resting orders are cancelled. Analysis keeps running
-              {openPositions ? `, and the ${openPositions} open position${openPositions > 1 ? 's keep their' : ' keeps its'} stop and target.` : '.'}
+              Every strategy stops taking new trades and resting orders are cancelled. Analysis keeps running
+              {a?.openPositions ? `, and the ${a.openPositions} open position${a.openPositions > 1 ? 's keep their' : ' keeps its'} stop and target.` : '.'}
             </>
           }
           confirm="Stop engine"

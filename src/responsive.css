@@ -213,19 +213,19 @@
   }
 
   .main,
-  .route-terminal,
-  .route-arena,
-  .route-lab,
-  .route-journal {
+  .route-strategies,
+  .route-strategy,
+  .route-settings {
     overflow: visible;
     padding: var(--gap);
   }
 
   /* panes stack and scroll with the page; tall panes get a drag grip at the bottom */
-  .terminal,
-  .arena,
+  .live,
   .lab,
-  .journal {
+  .journal,
+  .sp,
+  .sp.sp-fixed {
     height: auto;
   }
   .split-stack {

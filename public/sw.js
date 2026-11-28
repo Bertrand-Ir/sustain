@@ -3,7 +3,7 @@
  * - Hashed build assets, fonts and icons are cache-first (their names change when their content does).
  * - API calls and the realtime socket are never cached: trading data must be live or nothing.
  */
-const VERSION = 'sustain-v1';
+const VERSION = 'sustain-v2';
 const SHELL = ['/', '/index.html', '/manifest.webmanifest', '/favicon.svg', '/icon-192.png', '/icon-512.png'];
 
 self.addEventListener('install', (event) => {

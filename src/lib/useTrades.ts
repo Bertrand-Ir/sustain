@@ -6,9 +6,9 @@ import { useStore } from './store';
 
 const useTradeStore = create<{ trades: Trade[]; key: string; loaded: boolean }>(() => ({ trades: [], key: '', loaded: false }));
 
-/** Live trades, refreshed whenever any bot's trade count changes. */
+/** Live trades of every strategy, refreshed whenever a trade count changes. */
 export function useTrades() {
-  const key = useStore((s) => (s.snap ? s.snap.bots.map((b) => `${b.config.id}:${b.state.metrics.trades}`).join('|') : ''));
+  const key = useStore((s) => (s.snap ? s.snap.strategies.map((x) => `${x.id}:${x.live.trades}`).join('|') : ''));
   const trades = useTradeStore((s) => s.trades);
   const loaded = useTradeStore((s) => s.loaded);
   const refresh = useCallback(async () => {

@@ -47,9 +47,12 @@
   --info: #2f6fd0;
   --info-soft: #e5eefb;
 
-  --s-tp: #257de0;
-  --s-br: #c98a00;
-  --s-ls: #b4489f;
+  --s-1: #257de0;
+  --s-2: #c98a00;
+  --s-3: #b4489f;
+  --s-4: #5f7d00;
+  --s-5: #6f52d8;
+  --s-6: #009688;
 
   --chart-grid: #efede6;
   --chart-text: #8d8b83;
@@ -86,9 +89,12 @@
   --info: #5b9cf0;
   --info-soft: #18243a;
 
-  --s-tp: #338ced;
-  --s-br: #d28e05;
-  --s-ls: #e24d8b;
+  --s-1: #338ced;
+  --s-2: #c48506;
+  --s-3: #e24d8b;
+  --s-4: #7f9c1a;
+  --s-5: #9580f0;
+  --s-6: #14a598;
 
   --chart-grid: #1f1f1c;
   --chart-text: #74726b;

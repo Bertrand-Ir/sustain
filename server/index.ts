@@ -5,10 +5,10 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { WebSocketServer, type WebSocket } from 'ws';
-import type { ClientMessage, ServerMessage, StrategyId, Timeframe } from '../shared/types.js';
-import { SYMBOLS, TIMEFRAMES } from '../shared/types.js';
-import { Engine } from './engine/engine.js';
-import { STRATEGIES } from './engine/strategies/index.js';
+import type { ClientMessage, ServerMessage, Timeframe } from '../shared/types.js';
+import { GRID_TIMEFRAMES, SYMBOLS, TIMEFRAMES } from '../shared/types.js';
+import { BT_CANDLES, EDGE, Engine } from './engine/engine.js';
+import { isStrategy, STRATEGIES } from './engine/strategies/index.js';
 import { fetchCandles, type KlineUpdate } from './market.js';
 import { startKeepAlive } from './keepalive.js';
 import { flush, freshState, load, storageIsEphemeral, storageName } from './store.js';
@@ -28,7 +28,7 @@ app.use(express.json({ limit: '256kb' }));
 // Public: used by the keep-alive pinger and the host's health check.
 app.get('/api/health', (_req, res) => {
   res.set('Cache-Control', 'no-store');
-  res.json({ ok: true, uptime: Math.round((Date.now() - startedAt) / 1000), bots: engine.runners.size, feed: engine.feed.connected });
+  res.json({ ok: true, uptime: Math.round((Date.now() - startedAt) / 1000), markets: engine.runners.size, feed: engine.feed.connected });
 });
 
 const safeEqual = (a: string, b: string) => {
@@ -57,8 +57,8 @@ const wrap = (fn: (req: Request, res: Response) => unknown) => async (req: Reque
 const isTf = (v: unknown): v is Timeframe => TIMEFRAMES.includes(v as Timeframe);
 const isSymbol = (v: unknown): v is string => typeof v === 'string' && /^[A-Z0-9]{5,20}$/.test(v);
 
-app.get('/api/meta', (_req, res) => res.json({ strategies: STRATEGIES, symbols: SYMBOLS, timeframes: TIMEFRAMES }));
-app.get('/api/snapshot', (_req, res) => res.json(engine.snapshot()));
+app.get('/api/meta', (_req, res) => res.json({ strategies: STRATEGIES, symbols: SYMBOLS, timeframes: TIMEFRAMES, gridTimeframes: GRID_TIMEFRAMES, backtestCandles: BT_CANDLES, edge: EDGE }));
+app.get('/api/snapshot', (_req, res) => res.type('json').send(JSON.stringify(engine.snapshot(), (_k, v) => (typeof v === 'number' && !Number.isInteger(v) ? Number(v.toPrecision(7)) : v))));
 
 app.get(
   '/api/candles',
@@ -71,40 +71,34 @@ app.get(
   }),
 );
 
-app.get('/api/bots/:id/analysis', wrap((req) => engine.analysis(String(req.params.id))));
-
-app.post(
-  '/api/bots',
-  wrap((req) => {
-    const b = req.body ?? {};
-    if (!STRATEGIES.some((s) => s.id === b.strategyId)) throw new Error('Unknown strategy');
-    if (!isSymbol(b.symbol) || !isTf(b.timeframe)) throw new Error('Bad symbol or timeframe');
-    return engine.createBot({ strategyId: b.strategyId as StrategyId, symbol: b.symbol, timeframe: b.timeframe, allocation: Number(b.allocation), name: b.name, params: b.params });
-  }),
-);
-
+/* strategies */
+const strategyParam = (req: Request) => {
+  const id = String(req.params.id);
+  if (!isStrategy(id)) throw new Error('Unknown strategy');
+  return id;
+};
 app.patch(
-  '/api/bots/:id',
+  '/api/strategies/:id',
   wrap((req) => {
     const b = req.body ?? {};
-    if (b.symbol !== undefined && !isSymbol(b.symbol)) throw new Error('Bad symbol');
-    if (b.timeframe !== undefined && !isTf(b.timeframe)) throw new Error('Bad timeframe');
-    return engine.updateBot(String(req.params.id), { name: b.name, enabled: b.enabled, params: b.params, symbol: b.symbol, timeframe: b.timeframe });
+    return engine.updateStrategy(strategyParam(req), { enabled: typeof b.enabled === 'boolean' ? b.enabled : undefined, params: b.params && typeof b.params === 'object' ? b.params : undefined });
   }),
 );
-app.delete('/api/bots/:id', wrap((req) => engine.deleteBot(String(req.params.id))));
-app.post('/api/bots/:id/allocate', wrap((req) => engine.allocate(String(req.params.id), Number(req.body?.amount))));
-app.post('/api/bots/:id/close', wrap((req) => engine.closePosition(String(req.params.id))));
-app.post('/api/bots/:id/cancel', wrap((req) => engine.cancelOrder(String(req.params.id))));
-app.post('/api/bots/:id/backtest', wrap((req) => engine.backtestBot(String(req.params.id))));
+app.post('/api/strategies/:id/reset', wrap((req) => engine.resetStrategy(strategyParam(req))));
+app.post('/api/strategies/:id/backtests', wrap((req) => engine.queueStaleBacktests(strategyParam(req))));
+
+/* one strategy on one market */
+app.get('/api/scenarios/:id/analysis', wrap((req) => engine.analysis(String(req.params.id))));
+app.post('/api/scenarios/:id/close', wrap((req) => engine.closePosition(String(req.params.id))));
+app.post('/api/scenarios/:id/cancel', wrap((req) => engine.cancelOrder(String(req.params.id))));
 
 app.post(
   '/api/backtest',
   wrap((req) => {
     const b = req.body ?? {};
-    if (!STRATEGIES.some((s) => s.id === b.strategyId)) throw new Error('Unknown strategy');
+    if (!isStrategy(b.strategyId)) throw new Error('Unknown strategy');
     if (!isSymbol(b.symbol) || !isTf(b.timeframe)) throw new Error('Bad symbol or timeframe');
-    return engine.backtest({ strategyId: b.strategyId, symbol: b.symbol, timeframe: b.timeframe, params: b.params, candles: Number(b.candles ?? 3000), capital: Number(b.capital ?? 10_000) });
+    return engine.backtest({ strategyId: b.strategyId, symbol: b.symbol, timeframe: b.timeframe, params: b.params, candles: Number(b.candles ?? 3000), capital: Number(b.capital ?? 100) });
   }),
 );
 
@@ -113,7 +107,7 @@ app.patch('/api/trades/:id', wrap((req) => engine.annotateTrade(String(req.param
 
 app.post('/api/engine', wrap((req) => engine.setEngine(!!req.body?.running)));
 app.patch('/api/account', wrap((req) => engine.updateAccount(req.body ?? {})));
-app.post('/api/account/reset', wrap((req) => engine.reset(Number(req.body?.startingBalance ?? 10_000))));
+app.post('/api/account/reset', wrap((req) => engine.reset(Number(req.body?.strategyCapital ?? 100))));
 
 // production: serve the built terminal
 const dist = path.resolve(process.cwd(), 'dist');
@@ -139,7 +133,8 @@ app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
 /* ---------------- realtime ---------------- */
 
 const server = http.createServer(app);
-const wss = new WebSocketServer({ server, path: '/ws' });
+// compressed: snapshots are repetitive JSON and shrink about 10×
+const wss = new WebSocketServer({ server, path: '/ws', perMessageDeflate: { threshold: 1024 } });
 const subs = new Map<WebSocket, { symbol: string; tf: Timeframe } | null>();
 
 const send = (ws: WebSocket, msg: ServerMessage) => ws.readyState === ws.OPEN && ws.send(JSON.stringify(msg));
@@ -176,7 +171,13 @@ wss.on('connection', (ws, req) => {
   });
 });
 
-engine.on('snapshot', (data) => broadcast({ type: 'snapshot', data }));
+// 7 significant digits is plenty for prices and P&L, and roughly halves the payload
+const compact = (_k: string, v: unknown) => (typeof v === 'number' && !Number.isInteger(v) ? Number(v.toPrecision(7)) : v);
+engine.on('snapshot', (data) => {
+  const raw = JSON.stringify({ type: 'snapshot', data } satisfies ServerMessage, compact);
+  for (const ws of subs.keys()) if (ws.readyState === ws.OPEN) ws.send(raw);
+});
+engine.on('tick', (data) => broadcast({ type: 'tick', data }));
 engine.on('log', (data) => broadcast({ type: 'log', data }));
 engine.on('candle', (u: KlineUpdate) => {
   const raw = JSON.stringify({ type: 'candle', data: { symbol: u.symbol, timeframe: u.tf, candle: u.candle, closed: u.closed } } satisfies ServerMessage);
@@ -184,7 +185,7 @@ engine.on('candle', (u: KlineUpdate) => {
 });
 
 server.listen(PORT, () => {
-  console.log(`\n  Sustain engine  ·  http://localhost:${PORT}  ·  demo account $${engine.state.account.startingBalance.toLocaleString()}`);
+  console.log(`\n  Sustain engine  ·  http://localhost:${PORT}  ·  ${STRATEGIES.length} strategies × ${GRID_TIMEFRAMES.length * SYMBOLS.length} markets · $${engine.state.account.strategyCapital} per strategy`);
   console.log(`  storage         ${storageName}`);
   console.log(`  password        ${PASSWORD ? 'on' : 'off'}`);
   if (storageIsEphemeral) console.warn('  ! This host wipes local files on restart. Set UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN to keep your demo account.');

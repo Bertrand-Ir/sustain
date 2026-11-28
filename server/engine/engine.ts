@@ -1,33 +1,47 @@
 import { EventEmitter } from 'node:events';
-import type {
-  AccountView,
-  BacktestResult,
-  BotConfig,
-  BotState,
-  BotStatus,
-  BotView,
-  Candle,
-  LogEvent,
-  ParamValues,
-  Snapshot,
-  StrategyId,
-  Timeframe,
-  Trade,
-} from '../../shared/types.js';
-import { TF_MS } from '../../shared/types.js';
+import type { AccountView, BacktestCell, BacktestResult, Candle, LogEvent, Metrics, MetricsLite, ParamValues, ScenarioStatus, ScenarioView, Snapshot, StrategyBacktestSummary, StrategyId, StrategyView, Timeframe, Trade } from '../../shared/types.js';
+import { GRID_TIMEFRAMES, SYMBOLS, TF_MS } from '../../shared/types.js';
 import { fetchCandles, MarketFeed, type KlineUpdate } from '../market.js';
-import { freshState, save, type Persisted, type PersistedBotState } from '../store.js';
+import { deleteTrades, freshState, saveBacktests, saveCore, saveTrade, wipe, type PersistedScenario, type Persisted } from '../store.js';
 import { runBacktest } from './backtest.js';
 import { PaperBroker, type BrokerEvent } from './broker.js';
 import { computeMetrics, equityCurve } from './metrics.js';
-import type { Strategy, Signal } from './strategies/base.js';
+import type { Signal, Strategy } from './strategies/base.js';
 import { fmt } from './strategies/common.js';
-import { createStrategy, getMeta, normalizeParams } from './strategies/index.js';
+import { createStrategy, getMeta, normalizeParams, STRATEGIES } from './strategies/index.js';
 
 const WARMUP = 1000;
-const BACKTEST_CANDLES = 3000;
-const uid = (p: string) => `${p}_${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36).slice(-4)}`;
+/** History used for the automatic backtest of each timeframe (≈ 17 days of 5m up to ≈ 2.7 years of 1d). */
+export const BT_CANDLES: Record<Timeframe, number> = { '1m': 3000, '5m': 5000, '15m': 4000, '1h': 3000, '4h': 2000, '1d': 1000 };
+const BT_MAX_AGE = 24 * 3_600_000;
+/** A market "has an edge" in backtests with at least this many trades and this expectancy. */
+export const EDGE = { minTrades: 10, minExpectancyR: 0.1 };
+
 const dayOf = (t: number) => Math.floor(t / 86_400_000);
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+export const scenarioId = (strategyId: string, symbol: string, tf: Timeframe) => `${strategyId}:${symbol}:${tf}`;
+export const parseScenario = (id: string) => {
+  const [strategyId, symbol, tf] = id.split(':');
+  return { strategyId, symbol, tf: tf as Timeframe };
+};
+export const GRID = SYMBOLS.flatMap((symbol) => GRID_TIMEFRAMES.map((tf) => ({ symbol: symbol as string, tf })));
+
+export const lite = (m: Metrics): MetricsLite => ({
+  trades: m.trades,
+  wins: m.wins,
+  winRate: m.winRate,
+  expectancyR: m.expectancyR,
+  netPnl: m.netPnl,
+  returnPct: m.returnPct,
+  profitFactor: m.profitFactor,
+  maxDrawdownPct: m.maxDrawdownPct,
+});
+
+const freshScenario = (capital: number): PersistedScenario => ({ capital, balance: capital, position: null, pending: null, halted: false, dayPnl: 0, day: -1, dayStartBalance: capital, lastCandleAt: null });
+
+/* ==========================================================================
+   Runner: one strategy on one market, with its own isolated paper account
+   ========================================================================== */
 
 class Runner {
   strategy: Strategy;
@@ -35,33 +49,52 @@ class Runner {
   warming = true;
   error: string | null = null;
   lastPrice: number | null = null;
+  lastCandleAt: number | null;
+  stopped = false;
+  /** What the strategy noticed recently on this market (structure, zones, sweeps…). Not persisted. */
+  notes: LogEvent[] = [];
   private curT = 0;
   private seenHi = -Infinity;
   private seenLo = Infinity;
-  lastCandleAt: number | null;
-  stopped = false;
 
-  constructor(public config: BotConfig, persisted: PersistedBotState, private engine: Engine) {
-    this.strategy = createStrategy(config.strategyId, config.params);
-    this.broker = new PaperBroker(persisted.balance, engine.brokerOptions(config));
+  constructor(
+    public id: string,
+    public strategyId: StrategyId,
+    public symbol: string,
+    public tf: Timeframe,
+    persisted: PersistedScenario,
+    private engine: Engine,
+  ) {
+    this.strategy = createStrategy(strategyId, engine.params(strategyId));
+    this.broker = new PaperBroker(persisted.balance, engine.brokerOptions(strategyId));
     this.broker.restore(persisted);
     this.lastCandleAt = persisted.lastCandleAt;
   }
 
   get accepting() {
-    return this.engine.state.account.engineRunning && this.config.enabled;
+    return this.engine.state.account.engineRunning && !!this.engine.state.strategies[this.strategyId]?.enabled;
+  }
+
+  private label() {
+    return `${this.symbol.replace('USDT', '')} ${this.tf}`;
+  }
+
+  note(level: LogEvent['level'], message: string, t = Date.now()) {
+    this.notes.push({ id: `n${t.toString(36)}${this.notes.length}`, t, strategyId: this.strategyId, scenarioId: this.id, level, message });
+    if (this.notes.length > 40) this.notes.splice(0, this.notes.length - 40);
   }
 
   async start() {
     this.warming = true;
     this.error = null;
     try {
-      const candles = await fetchCandles(this.config.symbol, this.config.timeframe, WARMUP);
+      const candles = await fetchCandles(this.symbol, this.tf, WARMUP);
       if (this.stopped) return;
       const catchUpFrom = this.lastCandleAt;
       for (const c of candles) {
+        // after a restart, candles the server missed are replayed through the broker
         const live = catchUpFrom !== null && c.t > catchUpFrom;
-        if (live) this.handleBroker(this.broker.process(c.t, c.o, c.h, c.l, c.c), c.c);
+        if (live) this.handleBroker(this.broker.process(c.t, c.o, c.h, c.l, c.c));
         const signals = this.strategy.push(c);
         if (live) this.handleSignals(signals, c);
       }
@@ -70,28 +103,25 @@ class Runner {
         this.lastPrice = last.c;
         if (catchUpFrom === null && this.accepting && !this.broker.position && !this.broker.pending) {
           const s = this.strategy.activeSetup();
-          if (s && s.expiresAt > Date.now()) {
-            this.broker.place(s);
-            this.engine.log(this.config.id, 'signal', `Resting setup found on warm-up: ${s.side} limit ${fmt(s.entry)}, SL ${fmt(s.sl)}, TP ${fmt(s.tp)}.`);
-          }
+          if (s && s.expiresAt > Date.now() && this.broker.place(s)) this.engine.log(this, 'signal', `${this.label()}: ${s.side === 'long' ? 'long' : 'short'} limit armed at ${fmt(s.entry)} · SL ${fmt(s.sl)} · TP ${fmt(s.tp)}.`);
         }
         this.lastCandleAt = last.t;
       }
       this.warming = false;
-      this.engine.feed.acquire(this.config.symbol, this.config.timeframe);
-      this.engine.persistBot(this);
-      this.engine.log(this.config.id, 'info', `Online · analysing ${candles.length} candles of ${this.config.symbol} ${this.config.timeframe}.`);
+      this.engine.feed.acquire(this.symbol, this.tf);
+      this.engine.persist(this);
+      this.note('info', `Online · analysing ${candles.length} candles.`);
     } catch (e) {
       this.error = (e as Error).message;
-      this.engine.log(this.config.id, 'warn', `Could not load market data: ${this.error}. Retrying in 15s.`);
-      setTimeout(() => !this.stopped && this.start(), 15_000);
+      this.note('warn', `Could not load market data: ${this.error}. Retrying in 30s.`);
+      setTimeout(() => !this.stopped && this.start(), 30_000);
     }
     this.engine.dirty();
   }
 
   stop() {
     this.stopped = true;
-    if (!this.warming) this.engine.feed.release(this.config.symbol, this.config.timeframe);
+    if (!this.warming) this.engine.feed.release(this.symbol, this.tf);
   }
 
   onKline(u: KlineUpdate) {
@@ -106,316 +136,348 @@ class Runner {
       hi = c.h;
       lo = c.l;
     } else {
+      // only the part of the bar traded since the last tick can fill or stop us now
       hi = c.h > this.seenHi ? c.h : Math.max(prev, c.c);
       lo = c.l < this.seenLo ? c.l : Math.min(prev, c.c);
     }
     this.seenHi = c.h;
     this.seenLo = c.l;
     this.lastPrice = c.c;
-    this.handleBroker(this.broker.process(Date.now(), prev, hi, lo, c.c), c.c);
+    const events = this.broker.process(Date.now(), prev, hi, lo, c.c);
+    this.handleBroker(events);
 
     if (u.closed) {
-      const signals = this.strategy.push(c);
-      this.handleSignals(signals, c);
+      this.handleSignals(this.strategy.push(c), c);
       this.lastCandleAt = c.t;
-      this.engine.persistBot(this);
-      this.engine.candleClosed(this);
-    }
-    this.engine.dirty();
+      this.engine.persist(this);
+      this.engine.dirty();
+    } else if (events.length) this.engine.dirty();
+    else if (this.broker.position) this.engine.dirty('tick');
   }
 
   private handleSignals(signals: Signal[], c: Candle) {
+    const t = c.t + TF_MS[this.tf];
     for (const s of signals) {
-      if (s.type === 'log') this.engine.log(this.config.id, s.level, s.message, c.t + TF_MS[this.config.timeframe]);
+      if (s.type === 'log') this.note(s.level, s.message, t);
       else if (s.type === 'cancel') {
         if (this.broker.pending && !this.broker.position) {
           this.broker.cancel();
-          this.engine.log(this.config.id, 'info', `Order cancelled — ${s.reason}.`);
+          this.note('info', `Order cancelled: ${s.reason}.`, t);
         }
       } else if (s.type === 'setup') {
-        if (!this.accepting) {
-          this.engine.log(this.config.id, 'info', `Setup ignored (bot paused): ${s.setup.side} @ ${fmt(s.setup.entry)}.`);
-        } else if (this.broker.position) {
-          this.engine.log(this.config.id, 'info', 'New setup skipped — already in a position.');
-        } else if (this.broker.place(s.setup)) {
-          const st = s.setup;
-          this.engine.log(this.config.id, 'signal', `${st.side === 'long' ? 'Long' : 'Short'} limit armed at ${fmt(st.entry)} · SL ${fmt(st.sl)} · TP ${fmt(st.tp)}. ${st.reason}.`);
-        }
+        const st = s.setup;
+        if (!this.accepting) this.note('info', `Setup ignored (trading paused): ${st.side} @ ${fmt(st.entry)}.`, t);
+        else if (this.broker.position) this.note('info', 'New setup skipped: already in a position.', t);
+        else if (this.broker.place(st)) this.engine.log(this, 'signal', `${this.label()}: ${st.side === 'long' ? 'long' : 'short'} limit armed at ${fmt(st.entry)} · SL ${fmt(st.sl)} · TP ${fmt(st.tp)}. ${st.reason}.`, t);
       }
     }
-    this.engine.persistBot(this);
   }
 
-  private handleBroker(events: BrokerEvent[], price: number) {
+  private handleBroker(events: BrokerEvent[]) {
     for (const e of events) {
-      if (e.type === 'filled') {
-        const p = e.position;
-        this.engine.log(this.config.id, 'trade', `Filled ${p.side} ${p.qty.toPrecision(4)} ${this.config.symbol.replace('USDT', '')} @ ${fmt(p.entry)} · risking $${p.riskAmount.toFixed(2)}.`);
-      } else if (e.type === 'closed') {
-        this.engine.recordTrade(this, e.trade);
-      } else if (e.type === 'expired') {
-        this.engine.log(this.config.id, 'info', `Setup expired unfilled (${e.setup.side} @ ${fmt(e.setup.entry)}).`);
-      } else if (e.type === 'halted') {
-        this.engine.log(this.config.id, 'warn', `Daily loss limit reached ($${e.dayPnl.toFixed(2)}). Bot halted until 00:00 UTC.`);
-      }
+      if (e.type === 'filled') this.engine.log(this, 'trade', `${this.label()}: filled ${e.position.side} @ ${fmt(e.position.entry)}, risking $${e.position.riskAmount.toFixed(2)}.`);
+      else if (e.type === 'closed') this.engine.recordTrade(this, e.trade, e.key);
+      else if (e.type === 'expired') this.note('info', `Setup expired unfilled (${e.setup.side} @ ${fmt(e.setup.entry)}).`);
+      else if (e.type === 'halted') this.engine.log(this, 'warn', `${this.label()}: daily loss limit reached. Paused until 00:00 UTC.`);
     }
-    if (events.length) this.engine.persistBot(this);
-    void price;
+    if (events.length) this.engine.persist(this);
   }
 
-  status(): { status: BotStatus; text: string } {
+  status(): { status: ScenarioStatus; text: string } {
     if (this.error) return { status: 'error', text: this.error };
-    if (this.warming) return { status: 'warming', text: 'Loading history & mapping structure' };
-    if (this.broker.halted) return { status: 'halted', text: 'Daily loss limit hit — resumes 00:00 UTC' };
+    if (this.warming) return { status: 'warming', text: 'Loading history and mapping structure' };
+    if (this.broker.halted) return { status: 'halted', text: 'Daily loss limit hit. Resumes 00:00 UTC' };
     if (this.broker.position) return { status: 'in-position', text: `${this.broker.position.side === 'long' ? 'Long' : 'Short'} from ${fmt(this.broker.position.entry)}` };
     if (this.broker.pending) return { status: 'armed', text: `Limit ${this.broker.pending.side} at ${fmt(this.broker.pending.entry)}` };
-    if (!this.accepting) return { status: 'paused', text: 'Analysing only — not taking trades' };
+    if (!this.accepting) return { status: 'paused', text: 'Analysing only, not taking trades' };
     const next = this.strategy.checklist().find((c) => !c.done);
     return { status: 'watching', text: next ? `Waiting: ${next.label.toLowerCase()}` : 'Watching' };
   }
 }
 
+/* ==========================================================================
+   Engine
+   ========================================================================== */
+
 export class Engine extends EventEmitter {
   feed = new MarketFeed();
   runners = new Map<string, Runner>();
   private dirtyTimer: NodeJS.Timeout | null = null;
+  private fullDirty = false;
+  private tickDirty = false;
   private seq = 0;
+  private btQueue: string[] = [];
+  private btActive = new Set<string>();
+  private btBusy = false;
+  private btTimer: NodeJS.Timeout | null = null;
 
   constructor(public state: Persisted) {
     super();
     this.feed.on('kline', (u: KlineUpdate) => {
-      for (const r of this.runners.values()) if (r.config.symbol === u.symbol && r.config.timeframe === u.tf) r.onKline(u);
+      for (const r of this.runners.values()) if (r.symbol === u.symbol && r.tf === u.tf) r.onKline(u);
       this.emit('candle', u);
     });
     this.feed.on('status', () => this.dirty());
   }
 
   start() {
-    if (!this.state.bots.length) this.seedDefaults();
-    for (const b of this.state.bots) this.spawn(b);
-    for (const b of this.state.bots) if (!this.state.backtests[b.id]) void this.backtestBot(b.id);
+    this.sync();
+    for (const meta of STRATEGIES) for (const m of GRID) this.spawn(meta.id, m.symbol, m.tf);
+    // live markets load their history first; the backtest queue starts a little later
+    setTimeout(() => this.queueStaleBacktests(), 20_000);
+    if (!this.btTimer) this.btTimer = setInterval(() => this.queueStaleBacktests(), 3_600_000);
   }
 
-  private seedDefaults() {
-    const defaults: { strategyId: StrategyId; share: number }[] = [
-      { strategyId: 'trend-pullback', share: 0.3 },
-      { strategyId: 'breakout-retest', share: 0.3 },
-      { strategyId: 'liquidity-sweep', share: 0.3 },
-    ];
-    for (const d of defaults) this.createBot({ strategyId: d.strategyId, symbol: 'BTCUSDT', timeframe: '15m', allocation: Math.floor(this.state.account.startingBalance * d.share) }, false);
-  }
-
-  brokerOptions(c: BotConfig) {
+  /** Make sure every registered strategy has an account and every market a paper sub-account. */
+  private sync() {
     const a = this.state.account;
-    return {
-      makerFee: a.makerFee,
-      takerFee: a.takerFee,
-      slippage: a.slippage,
-      riskPct: Number(c.params.riskPct),
-      leverage: Number(c.params.leverage),
-      dailyLossLimitPct: a.rules.dailyLossLimitPct,
-    };
+    for (const meta of STRATEGIES) {
+      let st = this.state.strategies[meta.id];
+      if (!st) {
+        st = { enabled: true, params: normalizeParams(meta.id, meta.defaults, a.rules), createdAt: Date.now(), capital: a.strategyCapital };
+        this.state.strategies[meta.id] = st;
+        this.log(meta.id, 'info', `${meta.name} joined with $${st.capital}: paper trading ${GRID.length} markets and backtesting each one.`);
+      } else st.params = normalizeParams(meta.id, st.params, a.rules);
+      for (const m of GRID) {
+        const id = scenarioId(meta.id, m.symbol, m.tf);
+        if (!this.state.scenarios[id]) this.state.scenarios[id] = freshScenario(st.capital / GRID.length);
+      }
+    }
+    saveCore(this.state);
   }
 
-  private spawn(config: BotConfig) {
-    const persisted = this.state.botStates[config.id];
-    const r = new Runner(config, persisted, this);
-    this.runners.set(config.id, r);
+  params(strategyId: StrategyId): ParamValues {
+    return this.state.strategies[strategyId]?.params ?? getMeta(strategyId).defaults;
+  }
+
+  brokerOptions(strategyId: StrategyId) {
+    const a = this.state.account;
+    const p = this.params(strategyId);
+    return { makerFee: a.makerFee, takerFee: a.takerFee, slippage: a.slippage, riskPct: Number(p.riskPct), leverage: Number(p.leverage), dailyLossLimitPct: a.rules.dailyLossLimitPct };
+  }
+
+  private spawn(strategyId: StrategyId, symbol: string, tf: Timeframe) {
+    const id = scenarioId(strategyId, symbol, tf);
+    const r = new Runner(id, strategyId, symbol, tf, this.state.scenarios[id], this);
+    this.runners.set(id, r);
     void r.start();
   }
 
-  persistBot(r: Runner) {
-    this.state.botStates[r.config.id] = { ...r.broker.dump(), balance: r.broker.balance, lastCandleAt: r.lastCandleAt };
-    save(this.state);
+  private runnersOf(strategyId: StrategyId) {
+    return [...this.runners.values()].filter((r) => r.strategyId === strategyId);
+  }
+
+  persist(r: Runner) {
+    const prev = this.state.scenarios[r.id];
+    this.state.scenarios[r.id] = { ...r.broker.dump(), capital: prev?.capital ?? r.broker.balance, balance: r.broker.balance, lastCandleAt: r.lastCandleAt };
+    saveCore(this.state);
   }
 
   /* ---------------- events ---------------- */
 
-  log(botId: string | null, level: LogEvent['level'], message: string, t = Date.now()) {
-    const ev: LogEvent = { id: `l${Date.now().toString(36)}${this.seq++}`, t, botId, level, message };
+  log(src: Runner | StrategyId | null, level: LogEvent['level'], message: string, t = Date.now()) {
+    const ev: LogEvent = {
+      id: `l${Date.now().toString(36)}${this.seq++}`,
+      t,
+      strategyId: src === null ? null : typeof src === 'string' ? src : src.strategyId,
+      scenarioId: src && typeof src !== 'string' ? src.id : null,
+      level,
+      message,
+    };
+    if (src && typeof src !== 'string') src.note(level, message, t);
     this.state.log.push(ev);
-    if (this.state.log.length > 500) this.state.log.splice(0, this.state.log.length - 500);
-    save(this.state);
+    if (this.state.log.length > 300) this.state.log.splice(0, this.state.log.length - 300);
+    saveCore(this.state);
     this.emit('log', ev);
   }
 
-  recordTrade(r: Runner, t: Omit<Trade, 'id' | 'botId' | 'strategyId' | 'symbol' | 'timeframe' | 'source'>) {
-    const trade: Trade = { ...t, id: uid('tr'), botId: r.config.id, strategyId: r.config.strategyId, symbol: r.config.symbol, timeframe: r.config.timeframe, source: 'live' };
-    this.state.trades.push(trade);
-    const sign = trade.pnl >= 0 ? '+' : '−';
+  recordTrade(r: Runner, t: Extract<BrokerEvent, { type: 'closed' }>['trade'], key: string) {
+    // the id is stable across restarts, so a trade replayed after a crash overwrites itself instead of duplicating
+    const trade: Trade = { ...t, id: `${r.id}:${key}`, scenarioId: r.id, strategyId: r.strategyId, symbol: r.symbol, timeframe: r.tf, source: 'live' };
+    const i = this.state.trades.findIndex((x) => x.id === trade.id);
+    if (i >= 0) this.state.trades[i] = { ...trade, note: this.state.trades[i].note, emotion: this.state.trades[i].emotion, reviewed: this.state.trades[i].reviewed };
+    else this.state.trades.push(trade);
+    saveTrade(this.state, trade);
+    const how = trade.exitReason === 'tp' ? 'target' : trade.exitReason === 'sl' ? 'stop' : 'market';
     this.log(
-      r.config.id,
+      r,
       trade.pnl > 0 ? 'win' : 'loss',
-      `Closed ${trade.side} at ${trade.exitReason === 'tp' ? 'target' : trade.exitReason === 'sl' ? 'stop' : 'market'} ${fmt(trade.exit)} · ${sign}$${Math.abs(trade.pnl).toFixed(2)} (${trade.r >= 0 ? '+' : ''}${trade.r.toFixed(2)}R). Log it in the journal.`,
+      `${r.symbol.replace('USDT', '')} ${r.tf}: closed ${trade.side} at ${how} ${fmt(trade.exit)}, ${trade.r >= 0 ? '+' : ''}${trade.r.toFixed(2)}R (${trade.pnl >= 0 ? '+' : '−'}$${Math.abs(trade.pnl).toFixed(2)}).`,
     );
-    save(this.state);
   }
 
-  candleClosed(r: Runner) {
-    this.emit('analysis', r.config.id);
-  }
-
-  dirty() {
+  /**
+   * Something changed. 'full' sends a whole snapshot (fills, closes, candle closes, backtests);
+   * 'tick' only moves the prices of open positions, which is all that changes between events.
+   */
+  dirty(kind: 'full' | 'tick' = 'full') {
+    if (kind === 'full') this.fullDirty = true;
+    else this.tickDirty = true;
     if (this.dirtyTimer) return;
     this.dirtyTimer = setTimeout(() => {
       this.dirtyTimer = null;
-      this.emit('snapshot', this.snapshot());
-    }, 500);
+      if (this.fullDirty) {
+        this.fullDirty = this.tickDirty = false;
+        this.emit('snapshot', this.snapshot());
+      } else if (this.tickDirty) {
+        this.tickDirty = false;
+        this.emit('tick', this.tick());
+      }
+    }, 1000);
+  }
+
+  tick() {
+    const prices: Record<string, [number, number]> = {};
+    for (const r of this.runners.values()) if (r.broker.position && r.lastPrice !== null) prices[r.id] = [r.lastPrice, r.broker.unrealized(r.lastPrice)];
+    return { t: Date.now(), prices };
   }
 
   /* ---------------- views ---------------- */
 
-  botView(cfg: BotConfig): BotView {
-    const r = this.runners.get(cfg.id);
-    const trades = this.state.trades.filter((t) => t.botId === cfg.id && t.source === 'live');
-    const price = r?.lastPrice ?? null;
-    const balance = r?.broker.balance ?? this.state.botStates[cfg.id]?.balance ?? cfg.allocation;
-    const unrealized = r && price !== null ? r.broker.unrealized(price) : 0;
-    const curve = equityCurve(trades, cfg.allocation, cfg.createdAt);
-    curve.push({ t: Date.now(), equity: balance + unrealized });
-    const st = r?.status() ?? { status: 'warming' as BotStatus, text: 'Starting' };
-    const today = dayOf(Date.now());
-    const state: BotState = {
-      id: cfg.id,
-      status: st.status,
-      statusText: st.text,
-      balance,
-      equity: balance + unrealized,
-      unrealized,
-      lastPrice: price,
-      position: r?.broker.position ?? null,
-      pending: r?.broker.pending ?? null,
-      checklist: r && !r.warming ? r.strategy.checklist() : [],
-      metrics: computeMetrics(trades, cfg.allocation),
-      equityCurve: curve,
-      dayPnl: trades.filter((t) => dayOf(t.closedAt) === today).reduce((a, t) => a + t.pnl, 0) + unrealized,
-      halted: r?.broker.halted ?? false,
-      lastCandleAt: r?.lastCandleAt ?? null,
-    };
-    return { config: cfg, state, backtest: this.state.backtests[cfg.id] ?? null };
-  }
-
-  account(bots: BotView[]): AccountView {
+  snapshot(): Snapshot {
+    const byScenario = new Map<string, Trade[]>();
+    for (const t of this.state.trades) {
+      if (t.source !== 'live') continue;
+      const list = byScenario.get(t.scenarioId);
+      if (list) list.push(t);
+      else byScenario.set(t.scenarioId, [t]);
+    }
+    const strategies = STRATEGIES.map((m) => this.strategyView(m.id, byScenario));
     const a = this.state.account;
-    const allocated = bots.reduce((s, b) => s + b.state.balance, 0);
-    const unrealized = bots.reduce((s, b) => s + b.state.unrealized, 0);
-    const realized = this.state.trades.filter((t) => t.source === 'live').reduce((s, t) => s + t.pnl, 0);
-    return {
-      startingBalance: a.startingBalance,
+    const sum = (f: (s: StrategyView) => number) => strategies.reduce((acc, s) => acc + f(s), 0);
+    const account: AccountView = {
       createdAt: a.createdAt,
-      pool: a.pool,
-      allocated,
-      equity: a.pool + allocated + unrealized,
-      realizedPnl: realized,
-      unrealizedPnl: unrealized,
-      dayPnl: bots.reduce((s, b) => s + b.state.dayPnl, 0),
+      strategyCapital: a.strategyCapital,
+      startingBalance: sum((s) => s.capital),
+      equity: sum((s) => s.equity),
+      realizedPnl: sum((s) => s.live.netPnl),
+      unrealizedPnl: sum((s) => s.unrealized),
+      dayPnl: sum((s) => s.dayPnl),
+      openPositions: sum((s) => s.openPositions),
       engineRunning: a.engineRunning,
       makerFee: a.makerFee,
       takerFee: a.takerFee,
       rules: a.rules,
     };
+    return { account, strategies, log: this.state.log.slice(-150), feed: { connected: this.feed.connected, streams: this.feed.streams } };
   }
 
-  snapshot(): Snapshot {
-    const bots = this.state.bots.map((b) => this.botView(b));
-    return { account: this.account(bots), bots, log: this.state.log.slice(-150), feed: { connected: this.feed.connected, streams: this.feed.streams } };
+  private strategyView(id: StrategyId, byScenario: Map<string, Trade[]>): StrategyView {
+    const st = this.state.strategies[id];
+    const today = dayOf(Date.now());
+    const pk = this.paramsKey(id);
+    const scenarios: ScenarioView[] = GRID.map((m) => {
+      const sid = scenarioId(id, m.symbol, m.tf);
+      const r = this.runners.get(sid);
+      const ps = this.state.scenarios[sid];
+      const trades = byScenario.get(sid) ?? [];
+      const price = r?.lastPrice ?? null;
+      const balance = r?.broker.balance ?? ps?.balance ?? 0;
+      const unrealized = r && price !== null ? r.broker.unrealized(price) : 0;
+      const s = r?.status() ?? { status: 'warming' as ScenarioStatus, text: 'Starting' };
+      const cell = this.state.backtests[sid];
+      return {
+        id: sid,
+        symbol: m.symbol,
+        timeframe: m.tf,
+        status: s.status,
+        statusText: s.text,
+        capital: ps?.capital ?? 0,
+        balance,
+        equity: balance + unrealized,
+        unrealized,
+        lastPrice: price,
+        position: r?.broker.position ?? null,
+        pending: r?.broker.pending ?? null,
+        live: lite(computeMetrics(trades, ps?.capital ?? 0)),
+        backtest: cell && cell.paramsKey === pk ? { ...cell, paramsKey: '' } : null,
+      };
+    });
+    const trades = scenarios.flatMap((s) => byScenario.get(s.id) ?? []);
+    const unrealized = scenarios.reduce((a, s) => a + s.unrealized, 0);
+    const equity = scenarios.reduce((a, s) => a + s.equity, 0);
+    const curve = equityCurve(trades, st.capital, st.createdAt);
+    if (curve.length > 400) curve.splice(1, curve.length - 400);
+    curve.push({ t: Date.now(), equity });
+    return {
+      id,
+      enabled: st.enabled,
+      params: st.params,
+      createdAt: st.createdAt,
+      capital: st.capital,
+      equity,
+      unrealized,
+      dayPnl: trades.filter((t) => dayOf(t.closedAt) === today).reduce((a, t) => a + t.pnl, 0) + unrealized,
+      live: computeMetrics(trades, st.capital),
+      equityCurve: curve,
+      backtest: this.backtestSummary(id, scenarios),
+      openPositions: scenarios.filter((s) => s.position).length,
+      pendingOrders: scenarios.filter((s) => s.pending && !s.position).length,
+      scenarios,
+    };
   }
 
-  analysis(botId: string) {
-    const r = this.runners.get(botId);
-    if (!r) throw new Error('Bot not found');
-    return { overlays: r.strategy.overlays(), checklist: r.warming ? [] : r.strategy.checklist(), warming: r.warming };
+  private backtestSummary(id: StrategyId, scenarios: ScenarioView[]): StrategyBacktestSummary {
+    const cells = scenarios.map((s) => s.backtest).filter((c): c is BacktestCell => !!c);
+    const trades = cells.reduce((a, c) => a + c.trades, 0);
+    const w = (f: (c: BacktestCell) => number) => (trades ? cells.reduce((a, c) => a + f(c) * c.trades, 0) / trades : 0);
+    const sumWinR = cells.reduce((a, c) => a + c.sumWinR, 0);
+    const sumLossR = cells.reduce((a, c) => a + c.sumLossR, 0);
+    const running = scenarios.some((s) => this.btQueue.includes(s.id) || this.btActive.has(s.id));
+    return {
+      trades,
+      expectancyR: w((c) => c.expectancyR),
+      winRate: w((c) => c.winRate),
+      profitFactor: sumLossR > 0 ? sumWinR / sumLossR : sumWinR > 0 ? 99 : 0,
+      marketsTested: cells.length,
+      marketsWithEdge: cells.filter((c) => c.trades >= EDGE.minTrades && c.expectancyR > EDGE.minExpectancyR).length,
+      done: cells.length,
+      total: scenarios.length,
+      running,
+      ranAt: cells.length ? Math.max(...cells.map((c) => c.ranAt)) : null,
+    };
+  }
+
+  analysis(id: string) {
+    const r = this.runners.get(id);
+    if (!r) throw new Error('Market not found');
+    return { overlays: r.strategy.overlays(), checklist: r.warming ? [] : r.strategy.checklist(), warming: r.warming, notes: r.notes.slice().reverse() };
   }
 
   /* ---------------- commands ---------------- */
 
-  createBot(input: { strategyId: StrategyId; symbol: string; timeframe: Timeframe; allocation: number; name?: string; params?: ParamValues }, start = true): BotConfig {
-    const meta = getMeta(input.strategyId);
-    const allocation = Math.max(0, Math.round(Number(input.allocation) || 0));
-    if (allocation > this.state.account.pool + 1e-6) throw new Error(`Only $${this.state.account.pool.toFixed(2)} is unallocated.`);
-    const sameKind = this.state.bots.filter((b) => b.strategyId === input.strategyId).length;
-    const cfg: BotConfig = {
-      id: uid('bot'),
-      name: input.name?.trim() || (sameKind ? `${meta.name} ${sameKind + 1}` : meta.name),
-      strategyId: input.strategyId,
-      symbol: input.symbol,
-      timeframe: input.timeframe,
-      params: normalizeParams(input.strategyId, input.params, this.state.account.rules),
-      allocation,
-      enabled: true,
-      createdAt: Date.now(),
-    };
-    this.state.account.pool -= allocation;
-    this.state.bots.push(cfg);
-    this.state.botStates[cfg.id] = { balance: allocation, position: null, pending: null, halted: false, dayPnl: 0, day: -1, dayStartBalance: allocation, lastCandleAt: null };
-    this.log(cfg.id, 'info', `Bot created with $${allocation.toLocaleString()} on ${cfg.symbol} ${cfg.timeframe}.`);
-    save(this.state);
-    if (start) {
-      this.spawn(cfg);
-      void this.backtestBot(cfg.id);
+  updateStrategy(id: StrategyId, patch: { enabled?: boolean; params?: ParamValues }) {
+    const st = this.state.strategies[id];
+    if (!st) throw new Error('Strategy not found');
+    const name = getMeta(id).name;
+    if (patch.enabled !== undefined && patch.enabled !== st.enabled) {
+      st.enabled = !!patch.enabled;
+      if (!st.enabled) for (const r of this.runnersOf(id)) if (r.broker.pending && !r.broker.position) r.broker.cancel();
+      this.log(id, 'info', st.enabled ? `${name} resumed: taking trades on all markets.` : `${name} paused: analysing only. Resting orders cancelled; open positions keep their stop and target.`);
     }
-    this.dirty();
-    return cfg;
-  }
-
-  updateBot(id: string, patch: Partial<Pick<BotConfig, 'name' | 'enabled' | 'params' | 'symbol' | 'timeframe'>>) {
-    const cfg = this.state.bots.find((b) => b.id === id);
-    if (!cfg) throw new Error('Bot not found');
-    const r = this.runners.get(id);
-    const marketChange = (patch.symbol && patch.symbol !== cfg.symbol) || (patch.timeframe && patch.timeframe !== cfg.timeframe);
-    const paramChange = patch.params !== undefined;
-    if ((marketChange || paramChange) && r?.broker.position) throw new Error('Close the open position before changing market or parameters.');
-    if (patch.name !== undefined) cfg.name = patch.name.trim() || cfg.name;
-    if (patch.enabled !== undefined) {
-      cfg.enabled = patch.enabled;
-      if (!cfg.enabled && r?.broker.pending) r.broker.cancel();
-      this.log(id, 'info', cfg.enabled ? 'Bot resumed — taking trades.' : 'Bot paused — analysing only. Resting order cancelled.');
-    }
-    if (patch.symbol) cfg.symbol = patch.symbol;
-    if (patch.timeframe) cfg.timeframe = patch.timeframe;
-    if (paramChange) cfg.params = normalizeParams(cfg.strategyId, { ...cfg.params, ...patch.params }, this.state.account.rules);
-    if (marketChange || paramChange) {
-      if (r) {
-        this.persistBot(r);
+    if (patch.params) {
+      st.params = normalizeParams(id, { ...st.params, ...patch.params }, this.state.account.rules);
+      // rebuild the analysis with the new rules; open positions keep their stop and target
+      for (const r of this.runnersOf(id)) {
+        r.broker.cancel();
+        this.persist(r);
         r.stop();
+        this.spawn(id, r.symbol, r.tf);
       }
-      const st = this.state.botStates[id];
-      st.pending = null;
-      st.lastCandleAt = null;
-      this.spawn(cfg);
-      this.log(id, 'info', `Reconfigured${marketChange ? ` → ${cfg.symbol} ${cfg.timeframe}` : ''}. Re-running backtest.`);
-      void this.backtestBot(id);
-    } else if (r) r.config = cfg;
-    save(this.state);
+      this.log(id, 'info', `${name} settings updated. Re-analysing all markets and re-running every backtest.`);
+      this.queueStaleBacktests();
+    }
+    saveCore(this.state);
     this.dirty();
-    return cfg;
-  }
-
-  allocate(id: string, target: number) {
-    const cfg = this.state.bots.find((b) => b.id === id);
-    const r = this.runners.get(id);
-    if (!cfg || !r) throw new Error('Bot not found');
-    target = Math.max(0, Math.round(target));
-    const delta = target - cfg.allocation;
-    if (delta > this.state.account.pool + 1e-6) throw new Error(`Only $${this.state.account.pool.toFixed(2)} is unallocated.`);
-    const newBalance = r.broker.balance + delta;
-    if (newBalance < 0) throw new Error('This bot has lost more than that — cannot withdraw below zero.');
-    const p = r.broker.position;
-    if (p && newBalance < (p.qty * p.entry) / Number(cfg.params.leverage)) throw new Error('Withdrawal would undercut the margin of the open position.');
-    this.state.account.pool -= delta;
-    r.broker.balance = newBalance;
-    cfg.allocation = target;
-    this.persistBot(r);
-    this.log(id, 'info', `${delta >= 0 ? 'Allocated' : 'Withdrew'} $${Math.abs(delta).toLocaleString()} ${delta >= 0 ? 'to' : 'from'} this bot. Capital now $${target.toLocaleString()}.`);
-    this.dirty();
+    return st;
   }
 
   closePosition(id: string) {
     const r = this.runners.get(id);
     if (!r?.broker.position || r.lastPrice === null) throw new Error('No open position');
     const ev = r.broker.close(r.lastPrice, Date.now(), 'manual');
-    this.recordTrade(r, ev.trade);
-    this.persistBot(r);
+    this.recordTrade(r, ev.trade, ev.key);
+    this.persist(r);
     this.dirty();
   }
 
@@ -423,34 +485,39 @@ export class Engine extends EventEmitter {
     const r = this.runners.get(id);
     if (!r?.broker.pending) throw new Error('No resting order');
     r.broker.cancel();
-    this.persistBot(r);
-    this.log(id, 'info', 'Resting order cancelled manually.');
+    this.persist(r);
+    r.note('info', 'Resting order cancelled manually.');
     this.dirty();
   }
 
-  deleteBot(id: string) {
-    const r = this.runners.get(id);
-    const cfg = this.state.bots.find((b) => b.id === id);
-    if (!cfg) throw new Error('Bot not found');
-    if (r?.broker.position) this.closePosition(id);
-    const balance = r?.broker.balance ?? this.state.botStates[id]?.balance ?? 0;
-    r?.stop();
-    this.runners.delete(id);
-    this.state.account.pool += balance;
-    this.state.bots = this.state.bots.filter((b) => b.id !== id);
-    delete this.state.botStates[id];
-    delete this.state.backtests[id];
-    this.log(null, 'info', `${cfg.name} removed. $${balance.toFixed(2)} returned to the pool.`);
-    save(this.state);
+  /** Give one strategy a fresh paper account. Its live trades and journal notes are deleted; backtests are kept. */
+  async resetStrategy(id: StrategyId) {
+    const st = this.state.strategies[id];
+    if (!st) throw new Error('Strategy not found');
+    for (const r of this.runnersOf(id)) {
+      r.stop();
+      this.runners.delete(r.id);
+    }
+    const removed = this.state.trades.filter((t) => t.strategyId === id).map((t) => t.id);
+    this.state.trades = this.state.trades.filter((t) => t.strategyId !== id);
+    st.capital = this.state.account.strategyCapital;
+    st.createdAt = Date.now();
+    for (const m of GRID) {
+      const sid = scenarioId(id, m.symbol, m.tf);
+      this.state.scenarios[sid] = freshScenario(st.capital / GRID.length);
+      this.spawn(id, m.symbol, m.tf);
+    }
+    this.state.log = this.state.log.filter((l) => l.strategyId !== id);
+    await deleteTrades(this.state, removed);
+    this.log(id, 'info', `${getMeta(id).name} reset to a fresh $${st.capital} paper account.`);
     this.dirty();
   }
 
   setEngine(running: boolean) {
     this.state.account.engineRunning = running;
-    if (!running) for (const r of this.runners.values()) r.broker.cancel();
-    this.log(null, running ? 'info' : 'warn', running ? 'Engine started — bots are taking trades.' : 'Engine stopped — bots analyse only; open positions keep their stops and targets.');
-    for (const r of this.runners.values()) this.persistBot(r);
-    save(this.state);
+    if (!running) for (const r of this.runners.values()) if (!r.broker.position) r.broker.cancel();
+    this.log(null, running ? 'info' : 'warn', running ? 'Engine started: strategies are taking trades.' : 'Engine stopped: strategies analyse only. Open positions keep their stops and targets.');
+    for (const r of this.runners.values()) this.persist(r);
     this.dirty();
   }
 
@@ -459,56 +526,119 @@ export class Engine extends EventEmitter {
     if (patch.makerFee !== undefined) a.makerFee = Math.max(0, Math.min(0.01, patch.makerFee));
     if (patch.takerFee !== undefined) a.takerFee = Math.max(0, Math.min(0.01, patch.takerFee));
     if (patch.dailyLossLimitPct !== undefined) a.rules.dailyLossLimitPct = Math.max(0, Math.min(20, patch.dailyLossLimitPct));
-    for (const r of this.runners.values()) r.broker.opts = this.brokerOptions(r.config);
-    save(this.state);
+    for (const r of this.runners.values()) r.broker.opts = this.brokerOptions(r.strategyId);
+    saveCore(this.state);
+    this.queueStaleBacktests();
     this.dirty();
   }
 
-  reset(startingBalance: number) {
+  /** Start over: every strategy gets a fresh account with `strategyCapital`. Backtests are kept. */
+  async reset(strategyCapital: number) {
     for (const r of this.runners.values()) r.stop();
     this.runners.clear();
-    this.state = freshState(Math.max(100, Math.round(startingBalance)));
-    save(this.state, true);
+    const backtests = this.state.backtests;
+    this.state = freshState(Math.max(10, Math.round(strategyCapital)));
+    this.state.backtests = backtests;
+    await wipe(this.state);
+    saveBacktests(this.state);
     this.start();
-    this.log(null, 'info', `Demo account reset to $${this.state.account.startingBalance.toLocaleString()}.`);
+    this.log(null, 'info', `Demo account reset: each strategy starts again with $${this.state.account.strategyCapital}.`);
     this.dirty();
   }
 
-  async backtestBot(id: string) {
-    const cfg = this.state.bots.find((b) => b.id === id);
-    if (!cfg) return;
-    const prev = this.state.backtests[id];
-    this.state.backtests[id] = { ...(prev ?? { metrics: computeMetrics([], cfg.allocation), equity: [], candles: 0, from: 0, to: 0, ranAt: 0 }), running: true };
-    this.dirty();
-    try {
-      const res = await this.backtest({ strategyId: cfg.strategyId, symbol: cfg.symbol, timeframe: cfg.timeframe, params: cfg.params, candles: BACKTEST_CANDLES, capital: Math.max(cfg.allocation, 100) });
-      if (!this.state.bots.find((b) => b.id === id)) return;
-      this.state.backtests[id] = { metrics: res.metrics, equity: res.equity, candles: res.candles, from: res.from, to: res.to, ranAt: res.ranAt };
-      this.log(id, 'info', `Backtest on ${res.candles} candles: ${res.metrics.trades} trades, ${(res.metrics.winRate * 100).toFixed(0)}% win, ${res.metrics.expectancyR >= 0 ? '+' : ''}${res.metrics.expectancyR.toFixed(2)}R expectancy.`);
-    } catch (e) {
-      if (this.state.backtests[id]) this.state.backtests[id].running = false;
-      this.log(id, 'warn', `Backtest failed: ${(e as Error).message}`);
+  /* ---------------- backtests ---------------- */
+
+  private paramsKey(id: StrategyId) {
+    const a = this.state.account;
+    return `${JSON.stringify(this.params(id))}|${a.makerFee}|${a.takerFee}|${a.slippage}|${a.rules.dailyLossLimitPct}`;
+  }
+
+  /** Queue every market whose automatic backtest is missing, outdated (24h) or ran with other settings. */
+  queueStaleBacktests(force?: StrategyId) {
+    const now = Date.now();
+    for (const meta of STRATEGIES) {
+      const pk = this.paramsKey(meta.id);
+      for (const m of GRID) {
+        const id = scenarioId(meta.id, m.symbol, m.tf);
+        const cell = this.state.backtests[id];
+        const stale = force === meta.id || !cell || cell.paramsKey !== pk || now - cell.ranAt > BT_MAX_AGE;
+        if (stale && !this.btQueue.includes(id) && !this.btActive.has(id)) this.btQueue.push(id);
+      }
     }
-    save(this.state);
+    // group by market so each history is downloaded once for all strategies
+    const order = (id: string) => {
+      const p = parseScenario(id);
+      return GRID_TIMEFRAMES.indexOf(p.tf) * 100 + SYMBOLS.indexOf(p.symbol as (typeof SYMBOLS)[number]);
+    };
+    this.btQueue.sort((a, b) => order(a) - order(b));
+    this.dirty();
+    void this.pumpBacktests();
+  }
+
+  private async pumpBacktests() {
+    if (this.btBusy) return;
+    this.btBusy = true;
+    const touched = new Set<StrategyId>();
+    while (this.btQueue.length) {
+      const first = parseScenario(this.btQueue[0]);
+      const group = this.btQueue.filter((id) => {
+        const p = parseScenario(id);
+        return p.symbol === first.symbol && p.tf === first.tf;
+      });
+      this.btQueue = this.btQueue.filter((id) => !group.includes(id));
+      for (const id of group) this.btActive.add(id);
+      try {
+        const candles = await fetchCandles(first.symbol, first.tf, BT_CANDLES[first.tf]);
+        for (const id of group) {
+          const { strategyId } = parseScenario(id);
+          if (!this.state.strategies[strategyId]) continue;
+          const res = this.runOn(strategyId, first.symbol, first.tf, candles, this.state.strategies[strategyId].capital / GRID.length, this.params(strategyId));
+          const curve = res.equity.map((p) => p.equity);
+          const step = Math.max(1, Math.ceil(curve.length / 24));
+          const sampled = curve.filter((_, i) => i % step === 0);
+          if (curve.length) sampled.push(curve[curve.length - 1]);
+          this.state.backtests[id] = {
+            ...lite(res.metrics),
+            sumWinR: res.trades.filter((t) => t.r > 0).reduce((a, t) => a + t.r, 0),
+            sumLossR: -res.trades.filter((t) => t.r <= 0).reduce((a, t) => a + t.r, 0),
+            candles: res.candles,
+            from: res.from,
+            to: res.to,
+            ranAt: res.ranAt,
+            paramsKey: this.paramsKey(strategyId),
+            curve: sampled,
+          };
+          touched.add(strategyId);
+          this.btActive.delete(id);
+          this.dirty();
+          await sleep(15); // keep the server responsive
+        }
+      } catch (e) {
+        console.warn(`[backtest] ${first.symbol} ${first.tf}: ${(e as Error).message}`);
+      }
+      for (const id of group) this.btActive.delete(id);
+      saveBacktests(this.state);
+      await sleep(150);
+    }
+    this.btBusy = false;
+    for (const id of touched) {
+      const view = this.strategyView(id, new Map());
+      const b = view.backtest;
+      this.log(id, 'info', `Backtests updated on ${b.marketsTested} markets: ${b.trades} trades, ${b.expectancyR >= 0 ? '+' : ''}${b.expectancyR.toFixed(2)}R per trade, edge in ${b.marketsWithEdge}.`);
+    }
     this.dirty();
   }
 
+  private runOn(strategyId: StrategyId, symbol: string, timeframe: Timeframe, candles: Candle[], capital: number, params: ParamValues): BacktestResult {
+    const a = this.state.account;
+    return runBacktest({ strategyId, symbol, timeframe, params, capital, makerFee: a.makerFee, takerFee: a.takerFee, slippage: a.slippage, dailyLossLimitPct: a.rules.dailyLossLimitPct, candles });
+  }
+
+  /** A custom backtest from the strategy page. */
   async backtest(input: { strategyId: StrategyId; symbol: string; timeframe: Timeframe; params?: ParamValues; candles: number; capital: number; endTime?: number }): Promise<BacktestResult> {
     const n = Math.max(300, Math.min(20_000, Math.round(input.candles)));
     const candles = await fetchCandles(input.symbol, input.timeframe, n, input.endTime);
-    const a = this.state.account;
-    return runBacktest({
-      strategyId: input.strategyId,
-      symbol: input.symbol,
-      timeframe: input.timeframe,
-      params: normalizeParams(input.strategyId, input.params, a.rules),
-      capital: input.capital,
-      makerFee: a.makerFee,
-      takerFee: a.takerFee,
-      slippage: a.slippage,
-      dailyLossLimitPct: a.rules.dailyLossLimitPct,
-      candles,
-    });
+    return this.runOn(input.strategyId, input.symbol, input.timeframe, candles, input.capital, normalizeParams(input.strategyId, input.params, this.state.account.rules));
   }
 
   annotateTrade(id: string, patch: Pick<Trade, 'note' | 'emotion' | 'reviewed'>) {
@@ -517,7 +647,7 @@ export class Engine extends EventEmitter {
     if (patch.note !== undefined) t.note = String(patch.note).slice(0, 4000);
     if (patch.emotion !== undefined) t.emotion = patch.emotion;
     if (patch.reviewed !== undefined) t.reviewed = !!patch.reviewed;
-    save(this.state);
+    saveTrade(this.state, t);
     return t;
   }
 }
