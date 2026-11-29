@@ -6,7 +6,7 @@ import { useStore } from './store';
 export const PANELS: Record<string, { id: string; label: string }[]> = {
   charts: [
     { id: 'chart', label: 'Chart' },
-    { id: 'markets', label: 'Market list' },
+    { id: 'markets', label: 'Coin list' },
   ],
   'strategy-live': [
     { id: 'markets', label: 'Market picker' },

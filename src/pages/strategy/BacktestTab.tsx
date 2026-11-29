@@ -35,6 +35,8 @@ export function BacktestTab({ s }: { s: StrategyView }) {
     if (!preset) return;
     setSymbol(preset.symbol);
     setTf(preset.tf);
+    const tuned = s.scenarios.find((x) => x.symbol === preset.symbol && x.timeframe === preset.tf)?.backtest?.params;
+    if (tuned) setParams({ ...tuned, riskPct: s.params.riskPct, leverage: s.params.leverage });
     useStore.setState({ backtestPreset: null });
   }, [preset]);
 

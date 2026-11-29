@@ -140,18 +140,26 @@ export class MarketFeed extends EventEmitter {
     for (const s of drop) this.subscribed.delete(s);
   }
 
+  private lastMessage = 0;
+  private watchdog: NodeJS.Timeout | null = null;
+
   private connect() {
     if (this.ws) return;
     const ws = new WebSocket(WS);
     this.ws = ws;
+    // a stalled handshake never opens or closes: give up after 15s and retry
+    const openTimeout = setTimeout(() => ws.readyState !== WebSocket.OPEN && this.drop(ws, 'connect timeout'), 15_000);
     ws.onopen = () => {
+      clearTimeout(openTimeout);
       this.alive = true;
       this.retry = 0;
+      this.lastMessage = Date.now();
       this.subscribed.clear();
       this.sync();
       this.emit('status');
     };
     ws.onmessage = (msg) => {
+      this.lastMessage = Date.now();
       try {
         const k = JSON.parse(String(msg.data))?.data?.k;
         if (!k) return;
@@ -161,20 +169,38 @@ export class MarketFeed extends EventEmitter {
       }
     };
     ws.onclose = (e) => {
-      console.warn(`[feed] market stream closed (${e.code}${e.reason ? ` ${e.reason}` : ''}), reconnecting`);
-      const wasAlive = this.alive;
-      this.alive = false;
-      this.ws = null;
-      this.subscribed.clear();
-      if (wasAlive) this.emit('status');
-      if (!this.refs.size) return;
-      const delay = Math.min(30_000, 1000 * 2 ** this.retry++);
-      this.reconnectTimer = setTimeout(() => {
-        this.reconnectTimer = null;
-        this.connect();
-      }, delay);
+      clearTimeout(openTimeout);
+      this.drop(ws, `closed ${e.code}${e.reason ? ` ${e.reason}` : ''}`);
     };
     // a close event always follows an error; closing here again would recurse
     ws.onerror = () => {};
+    // prices arrive every few seconds; a silent connection is a dead one
+    if (!this.watchdog)
+      this.watchdog = setInterval(() => {
+        if (this.ws && this.alive && Date.now() - this.lastMessage > 60_000) this.drop(this.ws, 'no data for 60s');
+      }, 20_000);
+  }
+
+  /** Forget a socket (closed, stalled or silent) and schedule a reconnect with backoff. */
+  private drop(ws: WebSocket, why: string) {
+    if (this.ws !== ws) return;
+    ws.onopen = ws.onmessage = ws.onclose = null;
+    try {
+      ws.close();
+    } catch {
+      /* already gone */
+    }
+    console.warn(`[feed] market stream ${why}, reconnecting`);
+    const wasAlive = this.alive;
+    this.alive = false;
+    this.ws = null;
+    this.subscribed.clear();
+    if (wasAlive) this.emit('status');
+    if (!this.refs.size || this.reconnectTimer) return;
+    const delay = Math.min(30_000, 1000 * 2 ** this.retry++);
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      this.connect();
+    }, delay);
   }
 }

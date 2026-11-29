@@ -1,9 +1,8 @@
-import { CandlestickChart, Search } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import type { ScenarioView, StrategyView, Timeframe } from '../../shared/types';
 import { CandleChart, type BookEntry } from '../components/chart/CandleChart';
 import { AllHidden, HideButton, Pane, Split } from '../components/Layout';
-import { Empty, Segmented, StrategyTag, Switch } from '../components/ui';
+import { Segmented, StrategyTag, Switch } from '../components/ui';
 import { base, price, signedMoney, signedR, tone } from '../lib/format';
 import { useVisible } from '../lib/layout';
 import { useStore } from '../lib/store';
@@ -55,7 +54,7 @@ export function Charts() {
           )}
           {showList && (
             <Pane id="markets" defaultSize={312} minSize={250} maxSize="45%">
-              <MarketList symbols={meta.symbols} timeframes={tfs} selected={market} open={open} onSelect={setMarket} />
+              <CoinList symbols={meta.symbols} timeframes={tfs} selected={market} open={open} onSelect={setMarket} />
             </Pane>
           )}
         </Split>
@@ -130,7 +129,7 @@ function ChartPanel({ symbol, tf, timeframes, open, onTf }: { symbol: string; tf
             );
           })
         ) : (
-          <span className="faint">No open trades or orders on this market. Markets that have some are marked in the market list.</span>
+          <span className="faint">No open trades or orders here. Coins with trades show them, with their timeframe, in the coin list.</span>
         )}
       </div>
 
@@ -141,130 +140,65 @@ function ChartPanel({ symbol, tf, timeframes, open, onTf }: { symbol: string; tf
   );
 }
 
-function MarketList({ symbols, timeframes, selected, open, onSelect }: { symbols: string[]; timeframes: Timeframe[]; selected: { symbol: string; tf: Timeframe }; open: Map<string, Open[]>; onSelect: (m: { symbol: string; tf: Timeframe }) => void }) {
+function CoinList({ symbols, timeframes, selected, open, onSelect }: { symbols: string[]; timeframes: Timeframe[]; selected: { symbol: string; tf: Timeframe }; open: Map<string, Open[]>; onSelect: (m: { symbol: string; tf: Timeframe }) => void }) {
   const metas = useStore((s) => s.meta?.strategies);
   const strategies = useStore((s) => s.snap?.strategies ?? []);
-  const [filter, setFilter] = useState<'all' | 'open'>('all');
-  const [query, setQuery] = useState('');
   const priceOf = (sym: string) => {
     for (const st of strategies) for (const sc of st.scenarios) if (sc.symbol === sym && sc.lastPrice) return sc.lastPrice;
     return null;
   };
-  const marks = (sym: string, tf: Timeframe) =>
-    (open.get(`${sym}:${tf}`) ?? []).map(({ strategy, sc }) => (
-      <i
-        key={strategy.id}
-        className={`mark ${sc.position ? 'pos' : 'ord'}`}
-        style={{ ['--c' as string]: styleOf(metas, strategy.id).color }}
-        title={`${styleOf(metas, strategy.id).name}: ${sc.position ? `${sc.position.side} position` : `limit ${sc.pending!.side}`}`}
-      />
-    ));
-  const shown = symbols.filter((s) => base(s).toLowerCase().includes(query.trim().toLowerCase()));
-  const active = [...open.entries()].sort((a, b) => b[1].filter((x) => x.sc.position).length - a[1].filter((x) => x.sc.position).length);
+  const itemsOf = (sym: string) => timeframes.flatMap((tf) => open.get(`${sym}:${tf}`) ?? []);
   const positions = [...open.values()].flat().filter((x) => x.sc.position).length;
+
+  // picking a coin jumps to the timeframe its trades are on, unless the current one has some
+  const pick = (sym: string) => {
+    const items = itemsOf(sym);
+    const onCurrent = items.some((x) => x.sc.timeframe === selected.tf);
+    const target = items.find((x) => x.sc.position) ?? items[0];
+    onSelect({ symbol: sym, tf: !onCurrent && target ? target.sc.timeframe : selected.tf });
+  };
 
   return (
     <aside className="panel market-list">
       <div className="panel-head">
-        <h2>Markets</h2>
+        <h2>Coins</h2>
         <span className="sub num">{positions ? `${positions} open trade${positions > 1 ? 's' : ''}` : 'no open trades'}</span>
         <div className="actions">
           <HideButton id="markets" />
         </div>
       </div>
-      <div className="ml-tools">
-        <Segmented
-          value={filter}
-          onChange={setFilter}
-          options={[
-            { value: 'all', label: 'All markets' },
-            { value: 'open', label: `With trades${open.size ? ` · ${open.size}` : ''}` },
-          ]}
-        />
-        {filter === 'all' && (
-          <div className="input-affix pre ml-search">
-            <span className="affix">
-              <Search size={13} />
-            </span>
-            <input className="input" placeholder="Coin" value={query} onChange={(e) => setQuery(e.target.value)} aria-label="Search coin" />
-          </div>
-        )}
-      </div>
-
       <div className="scroll grow">
-        {filter === 'all' ? (
-          <ul className="ml">
-            {shown.map((sym) => {
-              const n = timeframes.reduce((a, tf) => a + (open.get(`${sym}:${tf}`)?.filter((x) => x.sc.position).length ?? 0), 0);
-              return (
-                <li key={sym} className={selected.symbol === sym ? 'on' : ''}>
-                  <button className="ml-coin" onClick={() => onSelect({ symbol: sym, tf: selected.tf })}>
+        <ul className="coins">
+          {symbols.map((sym) => {
+            const items = itemsOf(sym);
+            return (
+              <li key={sym}>
+                <button className={`coin-row ${selected.symbol === sym ? 'on' : ''}`} onClick={() => pick(sym)} aria-current={selected.symbol === sym ? 'true' : undefined}>
+                  <span className="coin-main">
                     <b>{base(sym)}</b>
                     <span className="faint">/USDT</span>
-                    <span className="num ml-price">{price(priceOf(sym))}</span>
-                    {n > 0 && <span className="chip-mini up">{n} open</span>}
-                  </button>
-                  <div className="ml-tfs">
-                    {timeframes.map((tf) => (
-                      <button key={tf} className={`ml-tf ${selected.symbol === sym && selected.tf === tf ? 'on' : ''}`} onClick={() => onSelect({ symbol: sym, tf })} aria-label={`${base(sym)} ${tf}`}>
-                        <span>{tf}</span>
-                        <span className="marks">{marks(sym, tf)}</span>
-                      </button>
-                    ))}
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
-        ) : active.length ? (
-          <ul className="ml-active">
-            {active.map(([k, items]) => {
-              const [sym, tf] = k.split(':') as [string, Timeframe];
-              return (
-                <li key={k}>
-                  <button className={selected.symbol === sym && selected.tf === tf ? 'on' : ''} onClick={() => onSelect({ symbol: sym, tf })}>
-                    <span className="row between">
-                      <b>
-                        {base(sym)} <span className="faint">{tf}</span>
-                      </b>
-                      <span className="num faint">{price(items[0].sc.lastPrice)}</span>
+                    <span className="num coin-price">{price(priceOf(sym))}</span>
+                  </span>
+                  {items.length > 0 && (
+                    <span className="coin-open">
+                      {items.map(({ strategy, sc }) => {
+                        const p = sc.position;
+                        const side = (p ?? sc.pending!).side;
+                        return (
+                          <span key={strategy.id + sc.timeframe} className="coin-open-item" title={`${styleOf(metas, strategy.id).name} on ${sc.timeframe}`}>
+                            <StrategyTag id={strategy.id} size={16} />
+                            <span className={p ? (side === 'long' ? 'up' : 'down') : 'faint'}>{p ? (side === 'long' ? 'Long' : 'Short') : 'Order'}</span>
+                            <span className="faint">{sc.timeframe}</span>
+                          </span>
+                        );
+                      })}
                     </span>
-                    {items.map(({ strategy, sc }) => {
-                      const p = sc.position;
-                      const o = p ?? sc.pending!;
-                      return (
-                        <span key={strategy.id} className="ml-active-row">
-                          <StrategyTag id={strategy.id} size={18} />
-                          <span className="grow ellipsis">{styleOf(metas, strategy.id).name}</span>
-                          <span className={o.side === 'long' ? 'up' : 'down'}>{p ? (o.side === 'long' ? 'Long' : 'Short') : `Limit ${o.side}`}</span>
-                          {p && <span className={`num ${tone(sc.unrealized)}`}>{signedMoney(sc.unrealized)}</span>}
-                        </span>
-                      );
-                    })}
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-        ) : (
-          <Empty icon={<CandlestickChart size={18} />} title="No open trades">
-            Strategies only enter on markets that passed their backtest, when every rule lines up.
-          </Empty>
-        )}
-      </div>
-
-      <div className="ml-legend">
-        <span>
-          <i className="mark pos" style={{ ['--c' as string]: 'var(--text-2)' }} /> Open trade
-        </span>
-        <span>
-          <i className="mark ord" style={{ ['--c' as string]: 'var(--text-2)' }} /> Order waiting
-        </span>
-        {(metas ?? []).map((s) => (
-          <span key={s.id}>
-            <i className="mark pos" style={{ ['--c' as string]: styleOf(metas, s.id).color }} /> {s.short}
-          </span>
-        ))}
+                  )}
+                </button>
+              </li>
+            );
+          })}
+        </ul>
       </div>
     </aside>
   );

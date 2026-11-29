@@ -1,7 +1,7 @@
 import { CandlestickChart, CircleCheck, CircleDashed, FlaskConical, Grid3x3, Info, List, RefreshCw } from 'lucide-react';
 import { edgeChecks } from '../../../shared/edge';
 import { useMemo, useState } from 'react';
-import type { ScenarioView, StrategyView } from '../../../shared/types';
+import type { BacktestCell, ParamSpec, ParamValues, ScenarioView, StrategyView } from '../../../shared/types';
 import { Sparkline } from '../../components/chart/EquityChart';
 import { GridLegend, MarketGrid, METRICS, statsOf, type GridMetric, type GridSource } from '../../components/MarketGrid';
 import { Segmented, StatusPill } from '../../components/ui';
@@ -9,7 +9,7 @@ import { api } from '../../lib/api';
 import { ago, base, date, money, pf, signedMoney, signedPct, signedR, tone } from '../../lib/format';
 import { readiness } from '../../lib/readiness';
 import { act, useStore } from '../../lib/store';
-import { EDGE_MIN_TRADES, judge } from '../../lib/strategy';
+import { EDGE_MIN_TRADES, judge, useStrategyStyle } from '../../lib/strategy';
 import { useIsMobile } from '../../lib/useMedia';
 
 export function MarketsTab({ s }: { s: StrategyView }) {
@@ -40,6 +40,7 @@ export function MarketsTab({ s }: { s: StrategyView }) {
             onChange={setSource}
             options={[
               { value: 'backtest', label: 'Backtest' },
+              { value: 'unseen', label: 'Unseen data' },
               { value: 'live', label: 'Live (paper)' },
             ]}
           />
@@ -58,7 +59,13 @@ export function MarketsTab({ s }: { s: StrategyView }) {
         <div className="mk-explain">
           <Info size={13} />
           <span>
-            {source === 'backtest' ? <>Each square is the strategy replayed on one coin and timeframe, with today's settings. </> : <>Each square is the strategy's live paper trading on one coin and timeframe. </>}
+            {source === 'backtest' ? (
+              <>Each square is the strategy on one coin and timeframe with the best settings found for it, over its whole history. That flatters it: the settings were chosen on most of that history. </>
+            ) : source === 'unseen' ? (
+              <>Only the newest 30% of each history, which the settings search never saw. This is the honest test: what still works here is likely to keep working. </>
+            ) : (
+              <>Each square is the strategy's live paper trading on one coin and timeframe. </>
+            )}
             {help}
           </span>
         </div>
@@ -66,14 +73,14 @@ export function MarketsTab({ s }: { s: StrategyView }) {
           {view === 'grid' ? (
             <>
               <MarketGrid scenarios={s.scenarios} symbols={meta.symbols} timeframes={meta.gridTimeframes} source={source} metric={metric} selected={selected?.id} onSelect={select} />
-              <GridLegend metric={metric} />
+              <GridLegend metric={metric} source={source} />
             </>
           ) : (
             <MarketTable scenarios={s.scenarios} source={source} metric={metric} selected={selected?.id} onSelect={select} />
           )}
         </div>
         <div className="mk-foot">
-          <span className="faint num">{bt.running ? `Backtesting ${bt.done}/${bt.total} markets…` : bt.ranAt ? `Backtests from ${ago(bt.ranAt)} · refreshed daily` : 'Backtests are queued'}</span>
+          <span className="faint num">{bt.running ? `Searching settings · ${bt.done}/${bt.total} markets done…` : bt.ranAt ? `Updated ${ago(bt.ranAt)} · re-checked daily, settings searched weekly` : 'Backtests are queued'}</span>
           <button className="btn sm ghost" disabled={bt.running} onClick={() => act(() => api.rerunBacktests(s.id), 'Backtests queued')}>
             <RefreshCw size={13} className={bt.running ? 'spin' : ''} /> Re-run all
           </button>
@@ -128,6 +135,55 @@ function MarketTable({ scenarios, source, metric, selected, onSelect }: { scenar
   );
 }
 
+/** What the settings search found on this market, in plain words. */
+function Tuning({ s, b }: { s: StrategyView; b: BacktestCell }) {
+  const meta = useStrategyStyle(s.id).meta;
+  const fmtVal = (v: ParamValues[string] | undefined, spec?: ParamSpec) =>
+    typeof v === 'boolean' ? (v ? 'on' : 'off') : spec?.type === 'select' ? (spec.options?.find((o) => o.value === v)?.label ?? String(v)) : spec?.key === 'rr' ? `${v}R` : String(v);
+  const changed = (meta?.params ?? []).filter((p) => p.key !== 'riskPct' && p.key !== 'leverage' && b.params?.[p.key] !== undefined && b.params[p.key] !== s.params[p.key]);
+  return (
+    <div className="tuning">
+      <div className="section-label">Settings search</div>
+      <p className="faint">
+        Tried {b.variants} setting combination{b.variants === 1 ? '' : 's'} on the history before {date(b.splitAt)}, then checked the best one on the {date(b.splitAt)} → {date(b.to)} stretch it never saw.
+      </p>
+      <div className="tuning-compare num">
+        <div>
+          <span className="faint">Strategy's own settings</span>
+          <b className={b.baseline ? tone(b.baseline.expectancyR) : ''}>{b.baseline && b.baseline.trades ? signedR(b.baseline.expectancyR) : '—'}</b>
+          <span className="faint">{b.baseline ? `${b.baseline.trades} trades` : ''}</span>
+        </div>
+        <div>
+          <span className="faint">Best settings found</span>
+          <b className={tone(b.expectancyR)}>{b.trades ? signedR(b.expectancyR) : '—'}</b>
+          <span className="faint">{b.trades} trades</span>
+        </div>
+        <div>
+          <span className="faint">On unseen data</span>
+          <b className={tone(b.test.expectancyR)}>{b.test.trades ? signedR(b.test.expectancyR) : '—'}</b>
+          <span className="faint">{b.test.trades} trades</span>
+        </div>
+      </div>
+      {changed.length ? (
+        <ul className="tuning-list">
+          {changed.map((p) => (
+            <li key={p.key}>
+              <span className="muted">{p.label}</span>
+              <span className="num">
+                <span className="faint">{fmtVal(s.params[p.key], p)} →</span> <b>{fmtVal(b.params[p.key], p)}</b>
+              </span>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <span className="faint" style={{ fontSize: 12 }}>
+          The strategy's own settings were already the best here.
+        </span>
+      )}
+    </div>
+  );
+}
+
 function MarketDetail({ s, m }: { s: StrategyView; m: ScenarioView }) {
   const open = useStore((x) => x.openStrategy);
   const b = m.backtest;
@@ -179,6 +235,8 @@ function MarketDetail({ s, m }: { s: StrategyView; m: ScenarioView }) {
             ))}
           </ul>
         </div>
+
+        {b && <Tuning s={s} b={b} />}
 
         <div className="vs-table">
           <div className="vs-row head">

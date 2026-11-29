@@ -48,13 +48,14 @@ interface State extends Location {
   dismiss: (id: number) => void;
 }
 
-/** #/strategies · #/strategy/<id>/<tab> · #/settings */
+/** #/charts (home) · #/strategies · #/strategy/<id>/<tab> · #/settings */
 const fromHash = (): Location => {
   const [a, id, tab] = location.hash.replace(/^#\/?/, '').split('/');
   if (a === 'strategy' && id) return { route: 'strategy', strategyId: decodeURIComponent(id), tab: STRATEGY_TABS.includes(tab as StrategyTab) ? (tab as StrategyTab) : 'overview' };
   if (a === 'settings') return { route: 'settings', strategyId: null, tab: 'overview' };
   if (a === 'charts') return { route: 'charts', strategyId: null, tab: 'overview' };
-  return { route: 'strategies', strategyId: null, tab: 'overview' };
+  if (a === 'strategies') return { route: 'strategies', strategyId: null, tab: 'overview' };
+  return { route: 'charts', strategyId: null, tab: 'overview' };
 };
 
 const setHash = (h: string) => {

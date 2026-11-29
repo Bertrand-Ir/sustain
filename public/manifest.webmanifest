@@ -3,7 +3,7 @@
   "short_name": "Sustain",
   "description": "Crypto strategy arena and paper-trading bot. Find the edge on demo before going live.",
   "id": "/",
-  "start_url": "/#/strategies",
+  "start_url": "/#/charts",
   "scope": "/",
   "display": "standalone",
   "display_override": ["window-controls-overlay", "standalone"],
@@ -17,6 +17,7 @@
     { "src": "/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
   ],
   "shortcuts": [
+    { "name": "Charts", "url": "/#/charts", "icons": [{ "src": "/icon-192.png", "sizes": "192x192" }] },
     { "name": "Strategies", "url": "/#/strategies", "icons": [{ "src": "/icon-192.png", "sizes": "192x192" }] },
     { "name": "Settings", "url": "/#/settings", "icons": [{ "src": "/icon-192.png", "sizes": "192x192" }] }
   ]

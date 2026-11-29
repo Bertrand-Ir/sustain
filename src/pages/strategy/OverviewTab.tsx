@@ -21,6 +21,7 @@ export function OverviewTab({ s }: { s: StrategyView }) {
     .filter((x) => x.backtest!.expectancyR < 0);
   const losing = tested.filter((x) => judge(x.backtest).key === 'negative').length;
   const live = s.scenarios.filter((x) => x.approved);
+  const tried = Math.max(1, ...s.scenarios.map((x) => x.backtest?.variants ?? 0));
   const days = Math.max(0, Math.floor((Date.now() - s.createdAt) / 86_400_000));
   const missingTrades = Math.max(0, SAMPLE_TARGET - s.live.trades);
   const missingDays = Math.max(0, 30 - days);
@@ -40,8 +41,9 @@ export function OverviewTab({ s }: { s: StrategyView }) {
             <b>On past data:</b>{' '}
             {bt.marketsTested ? (
               <>
-                {style.name} was replayed on {bt.marketsTested} markets and took {bt.trades.toLocaleString()} trades, averaging <span className={tone(bt.expectancyR)}>{signedR(bt.expectancyR)}</span> each. It shows a real edge on{' '}
-                <b>{bt.marketsWithEdge}</b> market{bt.marketsWithEdge === 1 ? '' : 's'} and loses money on {losing}.{bt.running && ` Still testing (${bt.done}/${bt.total}).`}
+                {style.name} was tested on {bt.marketsTested} markets, trying up to {tried} setting combinations on each. With the best settings per market it took {bt.trades.toLocaleString()} trades, averaging{' '}
+                <span className={tone(bt.expectancyR)}>{signedR(bt.expectancyR)}</span> each. It shows a real edge on <b>{bt.marketsWithEdge}</b> market{bt.marketsWithEdge === 1 ? '' : 's'} and loses money on {losing}.
+                {bt.running && ` Still testing (${bt.done}/${bt.total}).`}
               </>
             ) : (
               'backtests are running in the background; results appear here within a few minutes.'

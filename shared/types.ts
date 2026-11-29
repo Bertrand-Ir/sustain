@@ -228,9 +228,18 @@ export interface BacktestCell extends MetricsLite {
   /** Sums of winning and losing R, so profit factor can be combined across markets. */
   sumWinR: number;
   sumLossR: number;
-  /** Average R of the older and the newer half of the trades: an edge should hold in both. */
-  firstHalfR: number;
-  secondHalfR: number;
+  /** The settings used: the best of the combinations tried on the older part of history. */
+  params: ParamValues;
+  /** How many setting combinations were tried. */
+  variants: number;
+  tunedAt: number;
+  /** Start of the unseen part of history (the newest 30%). */
+  splitAt: number;
+  /** Result on the part the settings were chosen on, and on the unseen part. */
+  train: MetricsLite;
+  test: MetricsLite;
+  /** The strategy's own settings on the same history, for comparison. */
+  baseline: { trades: number; expectancyR: number } | null;
   /** Equity sampled to ~24 points, for sparklines. */
   curve: number[];
 }

@@ -1,8 +1,9 @@
 import type { ScenarioView, Timeframe } from '../../shared/types';
 import { base, signedPct, signedR } from '../lib/format';
+import { EDGE_RULES } from '../../shared/edge';
 import { EDGE_MIN_TRADES } from '../lib/strategy';
 
-export type GridSource = 'backtest' | 'live';
+export type GridSource = 'backtest' | 'unseen' | 'live';
 export type GridMetric = 'exp' | 'ret' | 'win' | 'trades';
 
 export const METRICS: { value: GridMetric; label: string; help: string }[] = [
@@ -14,16 +15,16 @@ export const METRICS: { value: GridMetric; label: string; help: string }[] = [
 
 type Stats = { trades: number; expectancyR: number; returnPct: number; winRate: number } | null;
 
-export const statsOf = (s: ScenarioView, source: GridSource): Stats => (source === 'live' ? s.live : s.backtest);
+export const statsOf = (s: ScenarioView, source: GridSource): Stats => (source === 'live' ? s.live : source === 'unseen' ? (s.backtest?.test ?? null) : s.backtest);
 
 /** Discrete colour steps (no gradients): diverging for money metrics, sequential for counts. */
 const DIVERGING: Record<'exp' | 'ret', number[]> = { exp: [-0.3, -0.1, 0.1, 0.3], ret: [-10, -2, 2, 10] };
 const SEQUENTIAL: Record<'win' | 'trades', number[]> = { win: [0.2, 0.3, 0.4, 0.5], trades: [5, 15, 40, 100] };
 
-export function cellClass(st: Stats, metric: GridMetric): string {
+export function cellClass(st: Stats, metric: GridMetric, minTrades: number = EDGE_MIN_TRADES): string {
   if (!st) return 'h-none';
   if (metric === 'trades') return `h-s${bin(st.trades, SEQUENTIAL.trades)}`;
-  if (st.trades < EDGE_MIN_TRADES) return 'h-low';
+  if (st.trades < minTrades) return 'h-low';
   if (metric === 'win') return `h-s${bin(st.winRate, SEQUENTIAL.win)}`;
   const v = metric === 'exp' ? st.expectancyR : st.returnPct;
   return ['h-d2', 'h-d1', 'h-0', 'h-u1', 'h-u2'][bin(v, DIVERGING[metric])];
@@ -78,7 +79,7 @@ export function MarketGrid({
               <button
                 key={tf}
                 role="gridcell"
-                className={`mcell ${cellClass(st, metric)} ${selected === s.id ? 'on' : ''}`}
+                className={`mcell ${cellClass(st, metric, source === 'unseen' ? EDGE_RULES.minTestTrades : EDGE_MIN_TRADES)} ${selected === s.id ? 'on' : ''}`}
                 onClick={() => onSelect?.(s)}
                 aria-label={`${base(sym)} ${tf}: ${cellText(st, metric)}${st ? `, ${st.trades} trades` : ''}`}
                 title={`${base(sym)} ${tf} · ${st ? `${st.trades} trades` : 'not tested yet'}${s.approved ? ' · traded live' : ''}`}
@@ -107,7 +108,7 @@ function Row({ sym, children }: { sym: string; children: React.ReactNode }) {
   );
 }
 
-export function GridLegend({ metric }: { metric: GridMetric }) {
+export function GridLegend({ metric, source = 'backtest' }: { metric: GridMetric; source?: GridSource }) {
   const steps =
     metric === 'exp'
       ? [
@@ -151,7 +152,7 @@ export function GridLegend({ metric }: { metric: GridMetric }) {
       {metric !== 'trades' && (
         <span>
           <i className="mcell h-low" />
-          Under {EDGE_MIN_TRADES} trades: too few to judge
+          Under {source === 'unseen' ? EDGE_RULES.minTestTrades : EDGE_MIN_TRADES} trades: too few to judge
         </span>
       )}
       <span>

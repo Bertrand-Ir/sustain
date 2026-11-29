@@ -68,7 +68,10 @@ export class MarketStructure {
   lastLow: Swing | null = null;
   private seq = 0;
 
-  constructor(private len: number, private prefix = 'ms') {}
+  constructor(
+    private len: number,
+    private prefix = 'ms',
+  ) {}
 
   /** Push the candle at `i` (candles[i] must exist). Returns new swings and break events. */
   push(candles: Candle[], i: number): { newSwings: Swing[]; bos: BosEvent | null } {

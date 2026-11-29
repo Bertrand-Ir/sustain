@@ -10,10 +10,7 @@ export interface BrokerOptions {
 }
 
 export type BrokerEvent =
-  | { type: 'filled'; position: Position }
-  | { type: 'closed'; trade: Omit<Trade, 'id' | 'scenarioId' | 'strategyId' | 'symbol' | 'timeframe' | 'source'>; key: string }
-  | { type: 'expired'; setup: Setup }
-  | { type: 'halted'; dayPnl: number };
+  { type: 'filled'; position: Position } | { type: 'closed'; trade: Omit<Trade, 'id' | 'scenarioId' | 'strategyId' | 'symbol' | 'timeframe' | 'source'>; key: string } | { type: 'expired'; setup: Setup } | { type: 'halted'; dayPnl: number };
 
 const dayKey = (t: number) => Math.floor(t / 86_400_000);
 
@@ -30,7 +27,10 @@ export class PaperBroker {
   private day = -1;
   private dayStartBalance: number;
 
-  constructor(public balance: number, public opts: BrokerOptions) {
+  constructor(
+    public balance: number,
+    public opts: BrokerOptions,
+  ) {
     this.dayStartBalance = balance;
   }
 

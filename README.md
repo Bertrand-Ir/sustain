@@ -56,6 +56,7 @@ US-based IPs. Keep it outside the US.
 | `KEEPALIVE_URL` | `RENDER_EXTERNAL_URL` | Public URL to ping. Set it on hosts other than Render. |
 | `KEEPALIVE_MINUTES` | `10` | Ping interval (1–14). |
 | `KEEPALIVE` | on | Set to `off` to disable. |
+| `TUNE_VARIANTS` | `32` | Setting combinations tried per strategy per market. More is more thorough and slower. |
 
 ## Install on your phone (PWA)
 
@@ -74,7 +75,7 @@ from the engine and are never served stale.
 |---|---|
 | **Strategies** | The home page. One row per strategy: its paper account, live trades, a thumbnail of its backtest on all 40 markets, where it works best, and a verdict. |
 | **Strategy → Overview** | A plain-language summary, live vs backtest side by side, the go-live checklist, the paper account curve, and the markets where it works (and where to avoid it). |
-| **Charts** | A full-size chart of any market with every strategy's open trades and orders drawn on it, each labelled with the strategy that made it. The list on the right marks the markets that have open trades (filled dot) or waiting orders (ring), coloured by strategy. |
+| **Charts** (home) | A full-size chart with every strategy's open trades and orders drawn on it, each labelled with the strategy that made it. Pick the timeframe at the top and the coin on the right; coins with trades list them with their timeframe, and picking one jumps to that timeframe. |
 | **Strategy → Markets** | A coin × timeframe grid coloured by result (backtest or live; average per trade, return, win rate or trade count). Click a square for that market's numbers. |
 | **Strategy → Live** | Pick a coin and timeframe to see the chart with everything the strategy sees drawn on it, its entry checklist, open position or order, and activity. |
 | **Strategy → Backtest** | Replay the strategy on any coin, timeframe and settings. If a setting does better, apply it to the strategy in one click. |
@@ -84,25 +85,37 @@ from the engine and are never served stale.
 
 Panels on the Live, Backtest and Journal tabs can be resized by dragging the gaps between them and hidden from their header; the Layout button in the top bar brings them back.
 
-## Which markets trade live
+## Settings search and which markets trade live
 
-A market (strategy × coin × timeframe) paper-trades live only when its backtest passes every check:
+Every strategy × coin × timeframe (120 markets) gets its own settings search:
 
-1. at least 15 trades,
-2. more than +0.10R per trade after fees,
-3. profit factor of at least 1.3,
-4. profitable in both the older and the newer half of the history (so one lucky stretch doesn't count).
+1. The history is split: the older 70% to search on, the newest 30% kept unseen.
+2. The strategy's own settings plus up to 31 other combinations of its logic settings and target
+   (`TUNE_VARIANTS`, default 32) are replayed on the older part. Half change one setting at a time,
+   half change everything at once. The best is picked by average R × √trades, so a steady edge beats
+   one lucky trade. Risk per trade and leverage are never searched: they don't change results in R.
+3. The winner is replayed over the whole history, and its result on the unseen 30% is recorded.
 
-The strategy's money is spread evenly over the markets that pass; a market with an open position keeps
-its share until the trade closes. Backtests are redone every day and after any settings change, so markets
-join or drop out on their own. Markets that don't pass are still analysed (their chart and checklist stay
-live) but take no trades. The rules live in `shared/edge.ts`.
+A market trades live, with its tuned settings, only when the result passes every check:
+at least 15 trades, more than +0.10R per trade after fees, profit factor of at least 1.3, and
+**positive on the unseen data** with at least 5 trades there. That last check is what keeps the search
+honest: settings that only fit the past fail it. The rules live in `shared/edge.ts`.
+
+The strategy's money is spread evenly over the markets that pass. The chosen settings are re-checked on
+fresh data daily and the full search is redone weekly (and after any settings or fee change), so markets
+join or drop out on their own. The rest are still analysed but take no trades.
+
+The Markets tab has an **Unseen data** view that shows only the stretch the search never saw. That is the
+honest picture; the normal Backtest view flatters every market because the settings were chosen on it.
+
+The first full search takes about 8 minutes on a laptop and roughly an hour on Render's free instance; it
+runs in small slices so live trading is never held up.
 
 ## Adding a strategy
 
 1. Create `server/engine/strategies/myStrategy.ts` exporting a `StrategyMeta` (name, two-letter tag, rules, settings) and a class extending `Strategy` (see the existing three).
 2. Add one line to the registry in `server/engine/strategies/index.ts`.
-3. Deploy. On start it gets its own $100, its 40 backtests run in the background, and it starts paper trading on the markets that pass.
+3. Deploy. On start it gets its own $100, its settings are searched on all 40 markets in the background, and it starts paper trading on the markets that pass.
 
 ## Engine
 

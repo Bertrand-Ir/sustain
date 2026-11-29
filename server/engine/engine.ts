@@ -4,7 +4,8 @@ import { GRID_TIMEFRAMES, SYMBOLS, TF_MS } from '../../shared/types.js';
 import { EDGE_RULES, qualifies } from '../../shared/edge.js';
 import { fetchCandles, MarketFeed, type KlineUpdate } from '../market.js';
 import { deleteTrades, freshState, saveBacktests, saveCore, saveTrade, wipe, type PersistedScenario, type Persisted } from '../store.js';
-import { runBacktest } from './backtest.js';
+import { runBacktestAsync } from './backtest.js';
+import { tune } from './optimizer.js';
 import { PaperBroker, type BrokerEvent } from './broker.js';
 import { computeMetrics, equityCurve } from './metrics.js';
 import type { Signal, Strategy } from './strategies/base.js';
@@ -18,8 +19,12 @@ const WARMUP = 1000;
  */
 export const BT_CANDLES: Record<Timeframe, number> = { '1m': 3000, '5m': 10_000, '15m': 8000, '1h': 6000, '4h': 3000, '1d': 1500 };
 /** Bump when the backtest method changes so every stored result is redone. */
-const BT_VERSION = 2;
+const BT_VERSION = 3;
+/** Fixed settings are re-checked on fresh data daily; the full settings search is redone weekly. */
 const BT_MAX_AGE = 24 * 3_600_000;
+const TUNE_MAX_AGE = 7 * 24 * 3_600_000;
+/** Setting combinations tried per strategy per market. */
+export const TUNE_VARIANTS = Math.max(1, Math.min(200, Number(process.env.TUNE_VARIANTS ?? 32)));
 export const EDGE = EDGE_RULES;
 
 const dayOf = (t: number) => Math.floor(t / 86_400_000);
@@ -42,14 +47,6 @@ export const lite = (m: Metrics): MetricsLite => ({
   maxDrawdownPct: m.maxDrawdownPct,
 });
 
-/** Average R of the older and the newer half of the trades. */
-const halves = (trades: Trade[]) => {
-  const sorted = [...trades].sort((a, b) => a.closedAt - b.closedAt);
-  const mid = Math.floor(sorted.length / 2);
-  const avg = (xs: Trade[]) => (xs.length ? xs.reduce((a, t) => a + t.r, 0) / xs.length : 0);
-  return { firstHalfR: avg(sorted.slice(0, mid)), secondHalfR: avg(sorted.slice(mid)) };
-};
-
 const freshScenario = (capital: number): PersistedScenario => ({ capital, balance: capital, position: null, pending: null, halted: false, dayPnl: 0, day: -1, dayStartBalance: capital, lastCandleAt: null });
 
 /* ==========================================================================
@@ -64,6 +61,8 @@ class Runner {
   lastPrice: number | null = null;
   lastCandleAt: number | null;
   stopped = false;
+  /** The settings this runner was built with (a traded market uses its own tuned settings). */
+  paramsSig: string;
   /** What the strategy noticed recently on this market (structure, zones, sweeps…). Not persisted. */
   notes: LogEvent[] = [];
   private curT = 0;
@@ -78,7 +77,8 @@ class Runner {
     persisted: PersistedScenario,
     private engine: Engine,
   ) {
-    this.strategy = createStrategy(strategyId, engine.params(strategyId));
+    this.paramsSig = JSON.stringify(engine.marketParams(id, strategyId));
+    this.strategy = createStrategy(strategyId, engine.marketParams(id, strategyId));
     this.broker = new PaperBroker(persisted.balance, engine.brokerOptions(strategyId));
     this.broker.restore(persisted);
     this.lastCandleAt = persisted.lastCandleAt;
@@ -221,7 +221,7 @@ export class Engine extends EventEmitter {
   private fullDirty = false;
   private tickDirty = false;
   private seq = 0;
-  private btQueue: string[] = [];
+  private btQueue: { id: string; mode: 'tune' | 'check' }[] = [];
   private btActive = new Set<string>();
   private btBusy = false;
   private btTimer: NodeJS.Timeout | null = null;
@@ -239,6 +239,13 @@ export class Engine extends EventEmitter {
 
   start() {
     this.sync();
+    // decide what trades before the runners are built, so traded markets start with their tuned settings
+    for (const meta of STRATEGIES)
+      for (const m of GRID) {
+        const id = scenarioId(meta.id, m.symbol, m.tf);
+        const cell = this.state.backtests[id];
+        if (cell && cell.paramsKey === this.paramsKey(meta.id) && qualifies(cell)) this.approved.add(id);
+      }
     for (const meta of STRATEGIES) for (const m of GRID) this.spawn(meta.id, m.symbol, m.tf);
     for (const meta of STRATEGIES) this.refreshApprovals(meta.id, true);
     // live markets load their history first; the backtest queue starts a little later
@@ -266,6 +273,14 @@ export class Engine extends EventEmitter {
 
   params(strategyId: StrategyId): ParamValues {
     return this.state.strategies[strategyId]?.params ?? getMeta(strategyId).defaults;
+  }
+
+  /** Settings for one market: a traded market uses the combination its settings search picked; risk always comes from the strategy. */
+  marketParams(id: string, strategyId: StrategyId): ParamValues {
+    const base = this.params(strategyId);
+    const cell = this.state.backtests[id];
+    if (this.approved.has(id) && cell?.params) return { ...cell.params, riskPct: base.riskPct, leverage: base.leverage };
+    return base;
   }
 
   brokerOptions(strategyId: StrategyId) {
@@ -316,12 +331,25 @@ export class Engine extends EventEmitter {
         r.note('info', 'Resting order cancelled: this market is not traded live.');
         this.persist(r);
       }
+    // markets whose settings changed (newly traded, dropped, or re-tuned) rebuild their analysis
+    for (const r of this.runnersOf(strategyId)) {
+      if (JSON.stringify(this.marketParams(r.id, strategyId)) === r.paramsSig) continue;
+      if (r.broker.pending && !r.broker.position) r.broker.cancel();
+      this.persist(r);
+      r.stop();
+      this.spawn(strategyId, r.symbol, r.tf);
+    }
     for (const r of removed) {
       if (!quiet) this.log(r, 'info', `${r.symbol.replace('USDT', '')} ${r.tf}: no longer passes its backtest, so it stops taking new trades.`);
     }
     for (const r of added) {
       const c = this.state.backtests[r.id];
-      if (!quiet) this.log(r, 'signal', `${r.symbol.replace('USDT', '')} ${r.tf}: passed its backtest (${c.expectancyR >= 0 ? '+' : ''}${c.expectancyR.toFixed(2)}R over ${c.trades} trades). Now trading live.`);
+      if (!quiet)
+        this.log(
+          r,
+          'signal',
+          `${r.symbol.replace('USDT', '')} ${r.tf}: passed its backtest with tuned settings (${c.expectancyR >= 0 ? '+' : ''}${c.expectancyR.toFixed(2)}R over ${c.trades} trades, ${c.test.expectancyR >= 0 ? '+' : ''}${c.test.expectancyR.toFixed(2)}R on unseen data). Now trading live.`,
+        );
     }
     if (quiet || added.length || removed.length) this.rebalance(strategyId);
   }
@@ -507,7 +535,7 @@ export class Engine extends EventEmitter {
     const w = (f: (c: BacktestCell) => number) => (trades ? cells.reduce((a, c) => a + f(c) * c.trades, 0) / trades : 0);
     const sumWinR = cells.reduce((a, c) => a + c.sumWinR, 0);
     const sumLossR = cells.reduce((a, c) => a + c.sumLossR, 0);
-    const running = scenarios.some((s) => this.btQueue.includes(s.id) || this.btActive.has(s.id));
+    const running = scenarios.some((s) => this.btQueue.some((q) => q.id === s.id) || this.btActive.has(s.id));
     return {
       trades,
       expectancyR: w((c) => c.expectancyR),
@@ -637,24 +665,40 @@ export class Engine extends EventEmitter {
     return `v${BT_VERSION}|${JSON.stringify(this.params(id))}|${a.makerFee}|${a.takerFee}|${a.slippage}|${a.rules.dailyLossLimitPct}`;
   }
 
-  /** Queue every market whose automatic backtest is missing, outdated (24h) or ran with other settings. */
+  /**
+   * Queue the backtest work: a full settings search ('tune') for markets never tuned, tuned with other
+   * strategy settings or fees, or tuned over a week ago; a re-check of the chosen settings on fresh
+   * data ('check') for results older than a day. Markets that looked best before go first.
+   */
   queueStaleBacktests(force?: StrategyId) {
     const now = Date.now();
+    const queued = (id: string) => this.btQueue.some((q) => q.id === id) || this.btActive.has(id);
     for (const meta of STRATEGIES) {
       const pk = this.paramsKey(meta.id);
       for (const m of GRID) {
         const id = scenarioId(meta.id, m.symbol, m.tf);
         const cell = this.state.backtests[id];
-        const stale = force === meta.id || !cell || cell.paramsKey !== pk || now - cell.ranAt > BT_MAX_AGE;
-        if (stale && !this.btQueue.includes(id) && !this.btActive.has(id)) this.btQueue.push(id);
+        const mode = force === meta.id || !cell || cell.paramsKey !== pk || !cell.tunedAt || now - cell.tunedAt > TUNE_MAX_AGE ? 'tune' : now - cell.ranAt > BT_MAX_AGE ? 'check' : null;
+        if (mode && !queued(id)) this.btQueue.push({ id, mode });
       }
     }
-    // group by market so each history is downloaded once for all strategies
-    const order = (id: string) => {
+    // one history download serves every strategy on a market; promising markets first
+    const best = new Map<string, number>();
+    for (const q of this.btQueue) {
+      const p = parseScenario(q.id);
+      const c = this.state.backtests[q.id];
+      const k = `${p.symbol}:${p.tf}`;
+      best.set(k, Math.max(best.get(k) ?? -9, c && c.trades >= 10 ? c.expectancyR : -9));
+    }
+    const key = (id: string) => {
       const p = parseScenario(id);
-      return GRID_TIMEFRAMES.indexOf(p.tf) * 100 + SYMBOLS.indexOf(p.symbol as (typeof SYMBOLS)[number]);
+      return { b: best.get(`${p.symbol}:${p.tf}`) ?? -9, o: GRID_TIMEFRAMES.indexOf(p.tf) * 100 + SYMBOLS.indexOf(p.symbol as (typeof SYMBOLS)[number]) };
     };
-    this.btQueue.sort((a, b) => order(a) - order(b));
+    this.btQueue.sort((x, y) => {
+      const a = key(x.id);
+      const b = key(y.id);
+      return b.b - a.b || a.o - b.o;
+    });
     this.dirty();
     void this.pumpBacktests();
   }
@@ -663,68 +707,74 @@ export class Engine extends EventEmitter {
     if (this.btBusy) return;
     this.btBusy = true;
     const touched = new Set<StrategyId>();
+    const a = this.state.account;
     while (this.btQueue.length) {
-      const first = parseScenario(this.btQueue[0]);
-      const group = this.btQueue.filter((id) => {
-        const p = parseScenario(id);
+      const first = parseScenario(this.btQueue[0].id);
+      const group = this.btQueue.filter((q) => {
+        const p = parseScenario(q.id);
         return p.symbol === first.symbol && p.tf === first.tf;
       });
-      this.btQueue = this.btQueue.filter((id) => !group.includes(id));
-      for (const id of group) this.btActive.add(id);
+      this.btQueue = this.btQueue.filter((q) => !group.includes(q));
+      for (const q of group) this.btActive.add(q.id);
       try {
         const candles = await fetchCandles(first.symbol, first.tf, BT_CANDLES[first.tf]);
-        for (const id of group) {
-          const { strategyId } = parseScenario(id);
+        for (const q of group) {
+          const { strategyId } = parseScenario(q.id);
           if (!this.state.strategies[strategyId]) continue;
-          const res = this.runOn(strategyId, first.symbol, first.tf, candles, this.state.strategies[strategyId].capital / GRID.length, this.params(strategyId));
-          const curve = res.equity.map((p) => p.equity);
-          const step = Math.max(1, Math.ceil(curve.length / 24));
-          const sampled = curve.filter((_, i) => i % step === 0);
-          if (curve.length) sampled.push(curve[curve.length - 1]);
-          this.state.backtests[id] = {
-            ...lite(res.metrics),
-            sumWinR: res.trades.filter((t) => t.r > 0).reduce((a, t) => a + t.r, 0),
-            sumLossR: -res.trades.filter((t) => t.r <= 0).reduce((a, t) => a + t.r, 0),
-            ...halves(res.trades),
-            candles: res.candles,
-            from: res.from,
-            to: res.to,
-            ranAt: res.ranAt,
-            paramsKey: this.paramsKey(strategyId),
-            curve: sampled,
-          };
+          const prev = this.state.backtests[q.id];
+          const check = q.mode === 'check' && !!prev?.params;
+          const cell = await tune({
+            strategyId,
+            symbol: first.symbol,
+            timeframe: first.tf,
+            candles,
+            capital: 100,
+            base: this.params(strategyId),
+            fees: { makerFee: a.makerFee, takerFee: a.takerFee, slippage: a.slippage, dailyLossLimitPct: a.rules.dailyLossLimitPct },
+            rules: a.rules,
+            variants: TUNE_VARIANTS,
+            fixed: check ? prev.params : undefined,
+          });
+          this.state.backtests[q.id] = { ...cell, paramsKey: this.paramsKey(strategyId), ...(check ? { tunedAt: prev.tunedAt, variants: prev.variants } : {}) };
           touched.add(strategyId);
-          this.btActive.delete(id);
+          this.btActive.delete(q.id);
           this.dirty();
-          await sleep(15); // keep the server responsive
+          await sleep(15);
         }
       } catch (e) {
         console.warn(`[backtest] ${first.symbol} ${first.tf}: ${(e as Error).message}`);
       }
-      for (const id of group) this.btActive.delete(id);
-      for (const sid of new Set(group.map((id) => parseScenario(id).strategyId))) if (this.state.strategies[sid]) this.refreshApprovals(sid);
+      for (const q of group) this.btActive.delete(q.id);
+      for (const sid of new Set(group.map((q) => parseScenario(q.id).strategyId))) if (this.state.strategies[sid]) this.refreshApprovals(sid);
       saveBacktests(this.state);
       await sleep(150);
     }
     this.btBusy = false;
     for (const id of touched) {
-      const view = this.strategyView(id, new Map());
-      const b = view.backtest;
-      this.log(id, 'info', `Backtests updated on ${b.marketsTested} markets: ${b.trades} trades, ${b.expectancyR >= 0 ? '+' : ''}${b.expectancyR.toFixed(2)}R per trade, edge in ${b.marketsWithEdge}.`);
+      const b = this.strategyView(id, new Map()).backtest;
+      this.log(id, 'info', `Backtests updated on ${b.marketsTested} markets (up to ${TUNE_VARIANTS} setting combinations each): ${b.marketsWithEdge} pass and trade live.`);
     }
     this.dirty();
-  }
-
-  private runOn(strategyId: StrategyId, symbol: string, timeframe: Timeframe, candles: Candle[], capital: number, params: ParamValues): BacktestResult {
-    const a = this.state.account;
-    return runBacktest({ strategyId, symbol, timeframe, params, capital, makerFee: a.makerFee, takerFee: a.takerFee, slippage: a.slippage, dailyLossLimitPct: a.rules.dailyLossLimitPct, candles });
   }
 
   /** A custom backtest from the strategy page. */
   async backtest(input: { strategyId: StrategyId; symbol: string; timeframe: Timeframe; params?: ParamValues; candles: number; capital: number; endTime?: number }): Promise<BacktestResult> {
     const n = Math.max(300, Math.min(20_000, Math.round(input.candles)));
     const candles = await fetchCandles(input.symbol, input.timeframe, n, input.endTime);
-    return this.runOn(input.strategyId, input.symbol, input.timeframe, candles, input.capital, normalizeParams(input.strategyId, input.params, this.state.account.rules));
+    const a = this.state.account;
+    const params = normalizeParams(input.strategyId, input.params, a.rules);
+    return runBacktestAsync({
+      strategyId: input.strategyId,
+      symbol: input.symbol,
+      timeframe: input.timeframe,
+      params,
+      capital: input.capital,
+      makerFee: a.makerFee,
+      takerFee: a.takerFee,
+      slippage: a.slippage,
+      dailyLossLimitPct: a.rules.dailyLossLimitPct,
+      candles,
+    });
   }
 
   annotateTrade(id: string, patch: Pick<Trade, 'note' | 'emotion' | 'reviewed'>) {

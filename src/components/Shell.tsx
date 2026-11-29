@@ -17,16 +17,16 @@ export function Sidebar() {
   const onStrategies = route === 'strategies' || route === 'strategy';
   return (
     <nav className="sidebar" aria-label="Main">
-      <button className="logo-btn" onClick={() => go('strategies')} aria-label="Sustain home">
+      <button className="logo-btn" onClick={() => go('charts')} aria-label="Sustain home">
         <LogoMark size={30} />
-      </button>
-      <button className={`nav-btn ${onStrategies ? 'active' : ''}`} onClick={() => go('strategies')} data-tip="Strategies" aria-label="Strategies" aria-current={onStrategies ? 'page' : undefined}>
-        <LayoutList size={19} strokeWidth={1.8} />
-        <span className="nav-label">Strategies</span>
       </button>
       <button className={`nav-btn ${route === 'charts' ? 'active' : ''}`} onClick={() => go('charts')} data-tip="Charts" aria-label="Charts" aria-current={route === 'charts' ? 'page' : undefined}>
         <CandlestickChart size={19} strokeWidth={1.8} />
         <span className="nav-label">Charts</span>
+      </button>
+      <button className={`nav-btn ${onStrategies ? 'active' : ''}`} onClick={() => go('strategies')} data-tip="Strategies" aria-label="Strategies" aria-current={onStrategies ? 'page' : undefined}>
+        <LayoutList size={19} strokeWidth={1.8} />
+        <span className="nav-label">Strategies</span>
       </button>
       <div className="spacer" />
       <button className="nav-btn hide-xs" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')} data-tip={theme === 'dark' ? 'Light mode' : 'Dark mode'} aria-label="Toggle theme">
@@ -94,11 +94,7 @@ export function TopBar() {
           <span className="hide-xs">{live ? 'Live data' : socket === 'connecting' ? 'Connecting' : 'Offline'}</span>
         </span>
         {a && (
-          <button
-            className={`btn sm ${running ? '' : 'primary'}`}
-            onClick={() => (running ? setConfirmStop(true) : act(() => api.setEngine(true), 'Engine started'))}
-            title={running ? 'Stop taking new trades' : 'Start taking trades'}
-          >
+          <button className={`btn sm ${running ? '' : 'primary'}`} onClick={() => (running ? setConfirmStop(true) : act(() => api.setEngine(true), 'Engine started'))} title={running ? 'Stop taking new trades' : 'Start taking trades'}>
             <Power size={14} />
             <span className="hide-xs">{running ? 'Engine on' : 'Start engine'}</span>
             {running && <span className="dot" style={{ width: 6, height: 6, borderRadius: 3, background: 'var(--up)' }} />}
