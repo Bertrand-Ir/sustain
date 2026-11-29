@@ -143,6 +143,21 @@ export function Toasts() {
   );
 }
 
+/** Binance asked the server to slow down: say so calmly, and when it ends. */
+export function RateLimitBanner() {
+  const until = useStore((s) => s.snap?.feed.restPausedUntil ?? null);
+  if (!until || until < Date.now()) return null;
+  const at = new Date(until).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  return (
+    <div className="rate-banner" role="status">
+      <TriangleAlert size={14} />
+      <span>
+        Binance asked us to slow down. New charts and backtests load again at <b>{at}</b>. Live prices and open trades are not affected.
+      </span>
+    </div>
+  );
+}
+
 /** Shown when a new version of the app has been downloaded by the service worker. */
 export function UpdateBanner() {
   const update = usePwa((s) => s.update);

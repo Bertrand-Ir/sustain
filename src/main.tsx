@@ -3,7 +3,7 @@ import '@fontsource-variable/jetbrains-mono';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { LockScreen } from './components/LockScreen';
-import { Sidebar, Toasts, TopBar, UpdateBanner } from './components/Shell';
+import { RateLimitBanner, Sidebar, Toasts, TopBar, UpdateBanner } from './components/Shell';
 import { registerPwa } from './lib/pwa';
 import { boot, useStore } from './lib/store';
 import { Charts } from './pages/Charts';
@@ -31,6 +31,7 @@ function App() {
       </main>
       <Toasts />
       <UpdateBanner />
+      <RateLimitBanner />
     </div>
   );
 }

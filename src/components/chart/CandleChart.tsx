@@ -57,6 +57,8 @@ export function CandleChart(props: CandleChartProps) {
   const [legend, setLegend] = useState<Candle | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  /** Bumped to retry a failed history load (e.g. while Binance has paused us). */
+  const [attempt, setAttempt] = useState(0);
   const onLastPrice = useRef(props.onLastPrice);
   onLastPrice.current = props.onLastPrice;
 
@@ -149,10 +151,16 @@ export function CandleChart(props: CandleChartProps) {
       apply(staticCandles);
       return;
     }
+    let retry: ReturnType<typeof setTimeout> | undefined;
     api
       .candles(symbol, tf, 1000)
       .then((cs) => !cancelled && apply(cs))
-      .catch((e) => !cancelled && (setError(e.message), setLoading(false)));
+      .catch((e) => {
+        if (cancelled) return;
+        setError(e.message);
+        setLoading(false);
+        retry = setTimeout(() => setAttempt((n) => n + 1), 30_000);
+      });
 
     const unsub = subscribeCandles(symbol, tf, (c) => {
       if (cancelled || !data.current.length) return;
@@ -166,10 +174,11 @@ export function CandleChart(props: CandleChartProps) {
     });
     return () => {
       cancelled = true;
+      clearTimeout(retry);
       unsub();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [symbol, tf, staticCandles]);
+  }, [symbol, tf, staticCandles, attempt]);
 
   // re-centre when the focused trade changes (static replays)
   useEffect(() => {
@@ -307,7 +316,7 @@ export function CandleChart(props: CandleChartProps) {
           <div className="skeleton" style={{ width: 140, height: 10 }} />
         </div>
       )}
-      {error && <div className="chart-state faint">Market data unavailable — {error}</div>}
+      {error && <div className="chart-state faint">Chart history unavailable: {error}. Retrying automatically.</div>}
     </div>
   );
 }

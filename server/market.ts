@@ -3,7 +3,7 @@ import type { Candle, Timeframe } from '../shared/types.js';
 import { TF_MS } from '../shared/types.js';
 
 // Binance public market-data endpoints (no API key, read-only).
-const REST = 'https://data-api.binance.vision/api/v3/klines';
+const REST = process.env.BINANCE_REST_URL ?? 'https://data-api.binance.vision/api/v3/klines';
 const WS = 'wss://data-stream.binance.vision/stream';
 
 type Raw = [number, string, string, string, string, string, ...unknown[]];
@@ -25,13 +25,51 @@ export async function fetchCandles(symbol: string, tf: Timeframe, count: number,
   return p;
 }
 
-/* At most 4 requests in flight, so starting 120 markets at once doesn't flood the network or Binance. */
+/* ---------------------------------------------------------------------------
+   Binance request governor
+
+   Binance allows 6,000 request weight per minute per IP (a candle request weighs 2) and answers
+   429 when that is exceeded. Retrying after a 429 gets the IP banned (418) for minutes to days, and
+   bans grow with every repeat. Render's free servers also share their IP with other customers, so
+   our share of that budget is smaller than it looks. So:
+   - at most 2 requests in flight, at least 250 ms apart (≤ 480 weight a minute from us),
+   - slow down when Binance reports the IP's weight above half the limit,
+   - on 429 or 418 stop ALL history requests until Binance says we may come back; never retry them,
+   - only network errors and 5xx are retried.
+   Live prices come over the websocket and are not affected.
+   --------------------------------------------------------------------------- */
+
+export class RateLimitError extends Error {
+  constructor(public until: number) {
+    super(`Binance asked us to slow down; history requests resume at ${new Date(until).toISOString().slice(11, 16)} UTC`);
+  }
+}
+
+/** Fires 'change' when history requests are paused or resumed. */
+export const restEvents = new EventEmitter();
+let pausedUntil = 0;
+let usedWeight = 0;
+
+export const restStatus = () => ({ pausedUntil: pausedUntil > Date.now() ? pausedUntil : null, usedWeight });
+
+function pause(until: number, why: string) {
+  if (until <= pausedUntil) return;
+  pausedUntil = until;
+  console.warn(`[market] ${why}; pausing history requests until ${new Date(until).toISOString()}`);
+  restEvents.emit('change');
+  setTimeout(() => restEvents.emit('change'), Math.max(0, until - Date.now()) + 50);
+}
+
 let active = 0;
+let lastStart = 0;
 const waiting: (() => void)[] = [];
 async function slot<T>(fn: () => Promise<T>): Promise<T> {
-  while (active >= 4) await new Promise<void>((r) => waiting.push(r));
+  while (active >= 2) await new Promise<void>((r) => waiting.push(r));
   active++;
   try {
+    const gap = lastStart + 250 - Date.now();
+    if (gap > 0) await new Promise((r) => setTimeout(r, gap));
+    lastStart = Date.now();
     return await fn();
   } finally {
     active--;
@@ -39,19 +77,38 @@ async function slot<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
-/** GET with a timeout and up to 3 attempts. */
+/** GET candles politely: see the governor notes above. */
 async function getRows(url: string): Promise<Raw[]> {
   for (let attempt = 0; ; attempt++) {
+    if (Date.now() < pausedUntil) throw new RateLimitError(pausedUntil);
+    let res: Response;
     try {
-      return await slot(async () => {
-        const res = await fetch(url, { signal: AbortSignal.timeout(20_000) });
-        if (!res.ok) throw new Error(`Market data ${res.status}: ${(await res.text()).slice(0, 200)}`);
-        return (await res.json()) as Raw[];
-      });
+      res = await slot(() => fetch(url, { signal: AbortSignal.timeout(20_000) }));
     } catch (e) {
-      if (attempt >= 2) throw e;
-      await new Promise((r) => setTimeout(r, 1000 * 2 ** attempt));
+      if (attempt >= 2) throw e; // network trouble: a couple of calm retries
+      await new Promise((r) => setTimeout(r, 2000 * 2 ** attempt));
+      continue;
     }
+    const w = Number(res.headers.get('x-mbx-used-weight-1m'));
+    if (Number.isFinite(w) && w > 0) {
+      usedWeight = w;
+      // the IP is past half its budget (others may share it): wait for the next minute
+      if (w > 3000) pause(Math.ceil(Date.now() / 60_000) * 60_000 + 1000, `request weight ${w}/6000 this minute`);
+    }
+    if (res.status === 429 || res.status === 418) {
+      const body = await res.text();
+      const retryAfter = Number(res.headers.get('retry-after'));
+      const bannedUntil = Number(/until (\d{12,})/.exec(body)?.[1]);
+      const until = Number.isFinite(bannedUntil) && bannedUntil > Date.now() ? bannedUntil : Date.now() + (Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : 120) * 1000;
+      pause(until + 5000, `Binance answered ${res.status}`);
+      throw new RateLimitError(pausedUntil);
+    }
+    if (res.status >= 500 && attempt < 2) {
+      await new Promise((r) => setTimeout(r, 2000 * 2 ** attempt));
+      continue;
+    }
+    if (!res.ok) throw new Error(`Market data ${res.status}: ${(await res.text()).slice(0, 200)}`);
+    return (await res.json()) as Raw[];
   }
 }
 

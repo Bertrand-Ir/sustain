@@ -335,7 +335,8 @@ export interface Snapshot {
   account: AccountView;
   strategies: StrategyView[];
   log: LogEvent[];
-  feed: { connected: boolean; streams: number };
+  /** restPausedUntil: Binance asked us to slow down; history requests resume at this time. */
+  feed: { connected: boolean; streams: number; restPausedUntil: number | null };
 }
 
 /* ---------- Socket messages ---------- */

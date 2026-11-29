@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events';
 import type { AccountView, BacktestCell, BacktestResult, Candle, LogEvent, Metrics, MetricsLite, ParamValues, ScenarioStatus, ScenarioView, Snapshot, StrategyBacktestSummary, StrategyId, StrategyView, Timeframe, Trade } from '../../shared/types.js';
 import { GRID_TIMEFRAMES, SYMBOLS, TF_MS } from '../../shared/types.js';
 import { EDGE_RULES, qualifies } from '../../shared/edge.js';
-import { fetchCandles, MarketFeed, type KlineUpdate } from '../market.js';
+import { fetchCandles, MarketFeed, RateLimitError, restEvents, restStatus, type KlineUpdate } from '../market.js';
 import { deleteTrades, freshState, saveBacktests, saveCore, saveTrade, wipe, type PersistedScenario, type Persisted } from '../store.js';
 import { runBacktestAsync } from './backtest.js';
 import { tune } from './optimizer.js';
@@ -61,6 +61,7 @@ class Runner {
   lastPrice: number | null = null;
   lastCandleAt: number | null;
   stopped = false;
+  private failures = 0;
   /** The settings this runner was built with (a traded market uses its own tuned settings). */
   paramsSig: string;
   /** What the strategy noticed recently on this market (structure, zones, sweeps…). Not persisted. */
@@ -124,11 +125,15 @@ class Runner {
       this.warming = false;
       this.engine.feed.acquire(this.symbol, this.tf);
       this.engine.persist(this);
+      this.failures = 0;
       this.note('info', `Online · analysing ${candles.length} candles.`);
     } catch (e) {
       this.error = (e as Error).message;
-      this.note('warn', `Could not load market data: ${this.error}. Retrying in 30s.`);
-      setTimeout(() => !this.stopped && this.start(), 30_000);
+      // wait out a Binance pause (spread over a minute so 120 markets don't all knock at once);
+      // other failures back off from 30 s up to 10 min
+      const wait = e instanceof RateLimitError ? e.until - Date.now() + Math.random() * 60_000 : Math.min(600_000, 30_000 * 2 ** this.failures++);
+      this.note('warn', `Could not load market data: ${this.error}. Retrying in ${Math.round(wait / 1000)}s.`);
+      setTimeout(() => !this.stopped && this.start(), wait);
     }
     this.engine.dirty();
   }
@@ -235,6 +240,7 @@ export class Engine extends EventEmitter {
       this.emit('candle', u);
     });
     this.feed.on('status', () => this.dirty());
+    restEvents.on('change', () => this.dirty());
   }
 
   start() {
@@ -469,7 +475,7 @@ export class Engine extends EventEmitter {
       takerFee: a.takerFee,
       rules: a.rules,
     };
-    return { account, strategies, log: this.state.log.slice(-150), feed: { connected: this.feed.connected, streams: this.feed.streams } };
+    return { account, strategies, log: this.state.log.slice(-150), feed: { connected: this.feed.connected, streams: this.feed.streams, restPausedUntil: restStatus().pausedUntil } };
   }
 
   private strategyView(id: StrategyId, byScenario: Map<string, Trade[]>): StrategyView {
@@ -678,7 +684,7 @@ export class Engine extends EventEmitter {
       for (const m of GRID) {
         const id = scenarioId(meta.id, m.symbol, m.tf);
         const cell = this.state.backtests[id];
-        const mode = force === meta.id || !cell || cell.paramsKey !== pk || !cell.tunedAt || now - cell.tunedAt > TUNE_MAX_AGE ? 'tune' : now - cell.ranAt > BT_MAX_AGE ? 'check' : null;
+        const mode = force === meta.id || !cell || cell.paramsKey !== pk || !cell.tunedAt || now - cell.tunedAt > TUNE_MAX_AGE ? 'tune' : now - cell.ranAt > BT_MAX_AGE && this.approved.has(id) ? 'check' : null;
         if (mode && !queued(id)) this.btQueue.push({ id, mode });
       }
     }
@@ -742,6 +748,13 @@ export class Engine extends EventEmitter {
           await sleep(15);
         }
       } catch (e) {
+        if (e instanceof RateLimitError) {
+          // put the work back and come back when Binance allows it
+          this.btQueue.unshift(...group.filter((q) => this.btActive.has(q.id)));
+          for (const q of group) this.btActive.delete(q.id);
+          setTimeout(() => void this.pumpBacktests(), Math.max(5000, e.until - Date.now() + 5000));
+          break;
+        }
         console.warn(`[backtest] ${first.symbol} ${first.tf}: ${(e as Error).message}`);
       }
       for (const q of group) this.btActive.delete(q.id);
