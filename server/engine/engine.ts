@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events';
 import type { AccountView, BacktestCell, BacktestResult, Candle, LogEvent, Metrics, MetricsLite, ParamValues, ScenarioStatus, ScenarioView, Snapshot, StrategyBacktestSummary, StrategyId, StrategyView, Timeframe, Trade } from '../../shared/types.js';
 import { GRID_TIMEFRAMES, SYMBOLS, TF_MS } from '../../shared/types.js';
+import { EDGE_RULES, qualifies } from '../../shared/edge.js';
 import { fetchCandles, MarketFeed, type KlineUpdate } from '../market.js';
 import { deleteTrades, freshState, saveBacktests, saveCore, saveTrade, wipe, type PersistedScenario, type Persisted } from '../store.js';
 import { runBacktest } from './backtest.js';
@@ -11,11 +12,15 @@ import { fmt } from './strategies/common.js';
 import { createStrategy, getMeta, normalizeParams, STRATEGIES } from './strategies/index.js';
 
 const WARMUP = 1000;
-/** History used for the automatic backtest of each timeframe (≈ 17 days of 5m up to ≈ 2.7 years of 1d). */
-export const BT_CANDLES: Record<Timeframe, number> = { '1m': 3000, '5m': 5000, '15m': 4000, '1h': 3000, '4h': 2000, '1d': 1000 };
+/**
+ * History used for the automatic backtest of each timeframe: ≈ 35 days of 5m, 83 days of 15m,
+ * 250 days of 1h, 500 days of 4h and 4 years of 1d. Longer history = more trades = fewer flukes.
+ */
+export const BT_CANDLES: Record<Timeframe, number> = { '1m': 3000, '5m': 10_000, '15m': 8000, '1h': 6000, '4h': 3000, '1d': 1500 };
+/** Bump when the backtest method changes so every stored result is redone. */
+const BT_VERSION = 2;
 const BT_MAX_AGE = 24 * 3_600_000;
-/** A market "has an edge" in backtests with at least this many trades and this expectancy. */
-export const EDGE = { minTrades: 10, minExpectancyR: 0.1 };
+export const EDGE = EDGE_RULES;
 
 const dayOf = (t: number) => Math.floor(t / 86_400_000);
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -36,6 +41,14 @@ export const lite = (m: Metrics): MetricsLite => ({
   profitFactor: m.profitFactor,
   maxDrawdownPct: m.maxDrawdownPct,
 });
+
+/** Average R of the older and the newer half of the trades. */
+const halves = (trades: Trade[]) => {
+  const sorted = [...trades].sort((a, b) => a.closedAt - b.closedAt);
+  const mid = Math.floor(sorted.length / 2);
+  const avg = (xs: Trade[]) => (xs.length ? xs.reduce((a, t) => a + t.r, 0) / xs.length : 0);
+  return { firstHalfR: avg(sorted.slice(0, mid)), secondHalfR: avg(sorted.slice(mid)) };
+};
 
 const freshScenario = (capital: number): PersistedScenario => ({ capital, balance: capital, position: null, pending: null, halted: false, dayPnl: 0, day: -1, dayStartBalance: capital, lastCandleAt: null });
 
@@ -71,8 +84,9 @@ class Runner {
     this.lastCandleAt = persisted.lastCandleAt;
   }
 
+  /** Takes new trades only on markets that passed their backtest. */
   get accepting() {
-    return this.engine.state.account.engineRunning && !!this.engine.state.strategies[this.strategyId]?.enabled;
+    return this.engine.state.account.engineRunning && !!this.engine.state.strategies[this.strategyId]?.enabled && this.engine.isApproved(this.id);
   }
 
   private label() {
@@ -166,7 +180,7 @@ class Runner {
         }
       } else if (s.type === 'setup') {
         const st = s.setup;
-        if (!this.accepting) this.note('info', `Setup ignored (trading paused): ${st.side} @ ${fmt(st.entry)}.`, t);
+        if (!this.accepting) this.note('info', `Setup seen but not traded (${this.engine.isApproved(this.id) ? 'trading paused' : 'this market did not pass its backtest'}): ${st.side} @ ${fmt(st.entry)}.`, t);
         else if (this.broker.position) this.note('info', 'New setup skipped: already in a position.', t);
         else if (this.broker.place(st)) this.engine.log(this, 'signal', `${this.label()}: ${st.side === 'long' ? 'long' : 'short'} limit armed at ${fmt(st.entry)} · SL ${fmt(st.sl)} · TP ${fmt(st.tp)}. ${st.reason}.`, t);
       }
@@ -189,6 +203,7 @@ class Runner {
     if (this.broker.halted) return { status: 'halted', text: 'Daily loss limit hit. Resumes 00:00 UTC' };
     if (this.broker.position) return { status: 'in-position', text: `${this.broker.position.side === 'long' ? 'Long' : 'Short'} from ${fmt(this.broker.position.entry)}` };
     if (this.broker.pending) return { status: 'armed', text: `Limit ${this.broker.pending.side} at ${fmt(this.broker.pending.entry)}` };
+    if (!this.engine.isApproved(this.id)) return { status: 'standby', text: 'Not traded: its backtest found no edge. Re-tested daily.' };
     if (!this.accepting) return { status: 'paused', text: 'Analysing only, not taking trades' };
     const next = this.strategy.checklist().find((c) => !c.done);
     return { status: 'watching', text: next ? `Waiting: ${next.label.toLowerCase()}` : 'Watching' };
@@ -210,6 +225,8 @@ export class Engine extends EventEmitter {
   private btActive = new Set<string>();
   private btBusy = false;
   private btTimer: NodeJS.Timeout | null = null;
+  /** Markets that passed their backtest and trade live. */
+  private approved = new Set<string>();
 
   constructor(public state: Persisted) {
     super();
@@ -223,6 +240,7 @@ export class Engine extends EventEmitter {
   start() {
     this.sync();
     for (const meta of STRATEGIES) for (const m of GRID) this.spawn(meta.id, m.symbol, m.tf);
+    for (const meta of STRATEGIES) this.refreshApprovals(meta.id, true);
     // live markets load their history first; the backtest queue starts a little later
     setTimeout(() => this.queueStaleBacktests(), 20_000);
     if (!this.btTimer) this.btTimer = setInterval(() => this.queueStaleBacktests(), 3_600_000);
@@ -267,6 +285,68 @@ export class Engine extends EventEmitter {
     return [...this.runners.values()].filter((r) => r.strategyId === strategyId);
   }
 
+  isApproved(id: string) {
+    return this.approved.has(id);
+  }
+
+  /**
+   * Re-decide which markets trade, from the latest backtests. A market whose backtest is being
+   * redone keeps its current status until the new result is in.
+   */
+  private refreshApprovals(strategyId: StrategyId, quiet = false) {
+    const pk = this.paramsKey(strategyId);
+    const added: Runner[] = [];
+    const removed: Runner[] = [];
+    for (const r of this.runnersOf(strategyId)) {
+      const cell = this.state.backtests[r.id];
+      if (!cell || cell.paramsKey !== pk) continue;
+      const ok = qualifies(cell);
+      if (ok && !this.approved.has(r.id)) {
+        this.approved.add(r.id);
+        added.push(r);
+      } else if (!ok && this.approved.has(r.id)) {
+        this.approved.delete(r.id);
+        removed.push(r);
+      }
+    }
+    // a market that isn't approved must not have an order waiting to fill (e.g. left over from before)
+    for (const r of this.runnersOf(strategyId))
+      if (!this.approved.has(r.id) && r.broker.pending && !r.broker.position) {
+        r.broker.cancel();
+        r.note('info', 'Resting order cancelled: this market is not traded live.');
+        this.persist(r);
+      }
+    for (const r of removed) {
+      if (!quiet) this.log(r, 'info', `${r.symbol.replace('USDT', '')} ${r.tf}: no longer passes its backtest, so it stops taking new trades.`);
+    }
+    for (const r of added) {
+      const c = this.state.backtests[r.id];
+      if (!quiet) this.log(r, 'signal', `${r.symbol.replace('USDT', '')} ${r.tf}: passed its backtest (${c.expectancyR >= 0 ? '+' : ''}${c.expectancyR.toFixed(2)}R over ${c.trades} trades). Now trading live.`);
+    }
+    if (quiet || added.length || removed.length) this.rebalance(strategyId);
+  }
+
+  /**
+   * The strategy's money goes to the markets it trades: free cash is split evenly over the approved
+   * markets that are flat. Markets with an open position keep their money until it closes.
+   */
+  private rebalance(strategyId: StrategyId) {
+    const rs = this.runnersOf(strategyId);
+    const flat = rs.filter((r) => !r.broker.position);
+    const targets = flat.filter((r) => this.approved.has(r.id));
+    if (!targets.length) return;
+    const cash = flat.reduce((a, r) => a + r.broker.balance, 0);
+    const slice = cash / targets.length;
+    for (const r of flat) {
+      const b = this.approved.has(r.id) ? slice : 0;
+      if (Math.abs(r.broker.balance - b) < 1e-9) continue;
+      r.broker.setBalance(b);
+      this.state.scenarios[r.id] = { ...this.state.scenarios[r.id], capital: b };
+      this.persist(r);
+    }
+    this.dirty();
+  }
+
   persist(r: Runner) {
     const prev = this.state.scenarios[r.id];
     this.state.scenarios[r.id] = { ...r.broker.dump(), capital: prev?.capital ?? r.broker.balance, balance: r.broker.balance, lastCandleAt: r.lastCandleAt };
@@ -298,6 +378,8 @@ export class Engine extends EventEmitter {
     if (i >= 0) this.state.trades[i] = { ...trade, note: this.state.trades[i].note, emotion: this.state.trades[i].emotion, reviewed: this.state.trades[i].reviewed };
     else this.state.trades.push(trade);
     saveTrade(this.state, trade);
+    // the result goes back into the strategy's pool and is spread over its live markets
+    setTimeout(() => this.rebalance(r.strategyId), 0);
     const how = trade.exitReason === 'tp' ? 'target' : trade.exitReason === 'sl' ? 'stop' : 'market';
     this.log(
       r,
@@ -391,6 +473,7 @@ export class Engine extends EventEmitter {
         pending: r?.broker.pending ?? null,
         live: lite(computeMetrics(trades, ps?.capital ?? 0)),
         backtest: cell && cell.paramsKey === pk ? { ...cell, paramsKey: '' } : null,
+        approved: this.approved.has(sid),
       };
     });
     const trades = scenarios.flatMap((s) => byScenario.get(s.id) ?? []);
@@ -413,6 +496,7 @@ export class Engine extends EventEmitter {
       backtest: this.backtestSummary(id, scenarios),
       openPositions: scenarios.filter((s) => s.position).length,
       pendingOrders: scenarios.filter((s) => s.pending && !s.position).length,
+      approvedMarkets: scenarios.filter((s) => s.approved).length,
       scenarios,
     };
   }
@@ -430,7 +514,7 @@ export class Engine extends EventEmitter {
       winRate: w((c) => c.winRate),
       profitFactor: sumLossR > 0 ? sumWinR / sumLossR : sumWinR > 0 ? 99 : 0,
       marketsTested: cells.length,
-      marketsWithEdge: cells.filter((c) => c.trades >= EDGE.minTrades && c.expectancyR > EDGE.minExpectancyR).length,
+      marketsWithEdge: cells.filter((c) => qualifies(c)).length,
       done: cells.length,
       total: scenarios.length,
       running,
@@ -550,7 +634,7 @@ export class Engine extends EventEmitter {
 
   private paramsKey(id: StrategyId) {
     const a = this.state.account;
-    return `${JSON.stringify(this.params(id))}|${a.makerFee}|${a.takerFee}|${a.slippage}|${a.rules.dailyLossLimitPct}`;
+    return `v${BT_VERSION}|${JSON.stringify(this.params(id))}|${a.makerFee}|${a.takerFee}|${a.slippage}|${a.rules.dailyLossLimitPct}`;
   }
 
   /** Queue every market whose automatic backtest is missing, outdated (24h) or ran with other settings. */
@@ -601,6 +685,7 @@ export class Engine extends EventEmitter {
             ...lite(res.metrics),
             sumWinR: res.trades.filter((t) => t.r > 0).reduce((a, t) => a + t.r, 0),
             sumLossR: -res.trades.filter((t) => t.r <= 0).reduce((a, t) => a + t.r, 0),
+            ...halves(res.trades),
             candles: res.candles,
             from: res.from,
             to: res.to,
@@ -617,6 +702,7 @@ export class Engine extends EventEmitter {
         console.warn(`[backtest] ${first.symbol} ${first.tf}: ${(e as Error).message}`);
       }
       for (const id of group) this.btActive.delete(id);
+      for (const sid of new Set(group.map((id) => parseScenario(id).strategyId))) if (this.state.strategies[sid]) this.refreshApprovals(sid);
       saveBacktests(this.state);
       await sleep(150);
     }

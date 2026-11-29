@@ -1,17 +1,4 @@
-import {
-  CandlestickSeries,
-  HistogramSeries,
-  LineStyle,
-  createChart,
-  createSeriesMarkers,
-  type IChartApi,
-  type IPriceLine,
-  type ISeriesApi,
-  type ISeriesMarkersPluginApi,
-  type MouseEventParams,
-  type SeriesMarker,
-  type Time,
-} from 'lightweight-charts';
+import { CandlestickSeries, HistogramSeries, LineStyle, createChart, createSeriesMarkers, type IChartApi, type IPriceLine, type ISeriesApi, type ISeriesMarkersPluginApi, type MouseEventParams, type SeriesMarker, type Time } from 'lightweight-charts';
 import { useEffect, useRef, useState } from 'react';
 import type { Candle, Overlays, Position, Setup, Timeframe, Trade } from '../../../shared/types';
 import { TF_MS } from '../../../shared/types';
@@ -22,12 +9,27 @@ import { cssVar } from '../../lib/strategy';
 import { AnalysisPrimitive, type OverlayLayers, type TradeBox } from './overlayPrimitive';
 import { chartOptions, chartTime, overlayColors } from './theme';
 
+/** One strategy's open position and/or resting order on this market (Charts page). */
+export interface BookEntry {
+  key: string;
+  /** Short strategy tag drawn on the chart, e.g. "TP". */
+  tag: string;
+  /** CSS colour, may be var(--s-1). */
+  color: string;
+  position: Position | null;
+  pending: Setup | null;
+}
+
 export interface CandleChartProps {
   symbol: string;
   tf: Timeframe;
   overlays?: Overlays | null;
   position?: Position | null;
   pending?: Setup | null;
+  /** Several strategies at once: every open trade and order, labelled with its strategy. */
+  book?: BookEntry[];
+  /** Prefix for a closed trade's markers (its strategy tag). */
+  tradeTag?: (t: Trade) => string;
   trades?: Trade[];
   layers?: OverlayLayers;
   /** Static mode: show a fixed candle window (journal / backtest replays). */
@@ -37,10 +39,12 @@ export interface CandleChartProps {
   height?: number | string;
 }
 
+const resolve = (c: string) => (c.startsWith('var(') ? cssVar(c.slice(4, -1)) : c);
+
 const ALL_LAYERS: OverlayLayers = { structure: true, zones: true, liquidity: true, trades: true };
 
 export function CandleChart(props: CandleChartProps) {
-  const { symbol, tf, overlays, position, pending, trades, layers = ALL_LAYERS, candles: staticCandles, focus } = props;
+  const { symbol, tf, overlays, position, pending, book, tradeTag, trades, layers = ALL_LAYERS, candles: staticCandles, focus } = props;
   const theme = useStore((s) => s.theme);
   const el = useRef<HTMLDivElement>(null);
   const chart = useRef<IChartApi | null>(null);
@@ -184,12 +188,13 @@ export function CandleChart(props: CandleChartProps) {
     if (layers.trades) {
       for (const t of trades ?? []) boxes.push({ side: t.side, entry: t.entry, sl: t.sl, tp: t.tp, t1: snap(t.openedAt), t2: snap(t.closedAt), live: false });
       if (position) boxes.push({ side: position.side, entry: position.entry, sl: position.sl, tp: position.tp, t1: snap(position.openedAt), t2: null, live: true });
+      for (const b of book ?? []) if (b.position) boxes.push({ side: b.position.side, entry: b.position.entry, sl: b.position.sl, tp: b.position.tp, t1: snap(b.position.openedAt), t2: null, live: true });
     }
     prim.current?.update({ overlays: overlays ?? null, layers, boxes });
     drawMarkers();
     drawLines();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [overlays, trades, position, pending, layers.structure, layers.zones, layers.liquidity, layers.trades, tf]);
+  }, [overlays, trades, position, pending, book, layers.structure, layers.zones, layers.liquidity, layers.trades, tf]);
 
   function drawMarkers() {
     const m = markers.current;
@@ -212,8 +217,15 @@ export function CandleChart(props: CandleChartProps) {
       for (const t of trades ?? []) {
         if (t.openedAt < first) continue;
         const long = t.side === 'long';
-        out.push({ time: chartTime(snap(t.openedAt)), position: long ? 'belowBar' : 'aboveBar', shape: long ? 'arrowUp' : 'arrowDown', color: long ? up : down, text: long ? 'Long' : 'Short' });
-        out.push({ time: chartTime(snap(t.closedAt)), position: long ? 'aboveBar' : 'belowBar', shape: 'circle', color: t.pnl > 0 ? up : down, size: 0.7, text: `${t.r >= 0 ? '+' : ''}${t.r.toFixed(1)}R` });
+        const tag = tradeTag ? `${tradeTag(t)} ` : '';
+        out.push({ time: chartTime(snap(t.openedAt)), position: long ? 'belowBar' : 'aboveBar', shape: long ? 'arrowUp' : 'arrowDown', color: long ? up : down, text: `${tag}${long ? 'Long' : 'Short'}` });
+        out.push({ time: chartTime(snap(t.closedAt)), position: long ? 'aboveBar' : 'belowBar', shape: 'circle', color: t.pnl > 0 ? up : down, size: 0.7, text: `${tag}${t.r >= 0 ? '+' : ''}${t.r.toFixed(1)}R` });
+      }
+      for (const b of book ?? []) {
+        const p = b.position;
+        if (!p || p.openedAt < first) continue;
+        const long = p.side === 'long';
+        out.push({ time: chartTime(snap(p.openedAt)), position: long ? 'belowBar' : 'aboveBar', shape: long ? 'arrowUp' : 'arrowDown', color: resolve(b.color), text: `${b.tag} ${long ? 'Long' : 'Short'}` });
       }
       if (position && position.openedAt >= first) {
         const long = position.side === 'long';
@@ -234,8 +246,19 @@ export function CandleChart(props: CandleChartProps) {
     const down = cssVar('--down');
     const text2 = cssVar('--text-2');
     const brand = cssVar('--brand');
-    const add = (price: number, color: string, title: string, style: LineStyle = LineStyle.Solid) =>
-      lines.current.push(s.createPriceLine({ price, color, title, lineWidth: 1, lineStyle: style, axisLabelVisible: true }));
+    const add = (price: number, color: string, title: string, style: LineStyle = LineStyle.Solid) => lines.current.push(s.createPriceLine({ price, color, title, lineWidth: 1, lineStyle: style, axisLabelVisible: true }));
+    for (const b of book ?? []) {
+      const c = resolve(b.color);
+      if (b.position) {
+        add(b.position.entry, c, `${b.tag} ${b.position.side === 'long' ? 'Long' : 'Short'}`);
+        add(b.position.sl, down, `${b.tag} Stop`);
+        add(b.position.tp, up, `${b.tag} Target`);
+      } else if (b.pending) {
+        add(b.pending.entry, c, `${b.tag} limit ${b.pending.side}`, LineStyle.Dashed);
+        add(b.pending.sl, down, `${b.tag} SL`, LineStyle.Dotted);
+        add(b.pending.tp, up, `${b.tag} TP`, LineStyle.Dotted);
+      }
+    }
     if (position) {
       add(position.entry, text2, position.side === 'long' ? 'Entry · Long' : 'Entry · Short');
       add(position.sl, down, 'Stop');

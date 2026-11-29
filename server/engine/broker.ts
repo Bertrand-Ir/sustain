@@ -37,7 +37,8 @@ export class PaperBroker {
   restore(s: { position: Position | null; pending: Setup | null; halted: boolean; dayPnl: number; day: number; dayStartBalance: number }) {
     this.position = s.position;
     this.pending = s.pending;
-    this.halted = s.halted;
+    // a halt only ever comes from real losses; clear any left without one
+    this.halted = s.halted && s.dayPnl < 0;
     this.dayPnl = s.dayPnl;
     this.day = s.day;
     this.dayStartBalance = s.dayStartBalance;
@@ -45,6 +46,12 @@ export class PaperBroker {
 
   dump() {
     return { position: this.position, pending: this.pending, halted: this.halted, dayPnl: this.dayPnl, day: this.day, dayStartBalance: this.dayStartBalance };
+  }
+
+  /** Move money in or out of this market's sub-account (only while flat). */
+  setBalance(b: number) {
+    this.balance = b;
+    this.dayStartBalance = b;
   }
 
   place(setup: Setup): boolean {
@@ -108,7 +115,8 @@ export class PaperBroker {
       }
     }
 
-    if (!this.halted && this.opts.dailyLossLimitPct > 0) {
+    // a market with no money (not traded) can never "lose" its daily limit
+    if (!this.halted && this.opts.dailyLossLimitPct > 0 && this.dayStartBalance > 0) {
       const live = this.dayPnl + (this.position ? this.unrealized(close) : 0);
       if (live <= -(this.opts.dailyLossLimitPct / 100) * this.dayStartBalance) {
         this.halted = true;

@@ -1,4 +1,5 @@
 import type { BacktestCell, MetricsLite, StrategyMeta, StrategyView } from '../../shared/types';
+import { EDGE_RULES, qualifies } from '../../shared/edge';
 import { useStore } from './store';
 
 /** Strategy colours, in registration order (validated for colour-blind separation in both themes). */
@@ -30,18 +31,20 @@ export const cssVar = (name: string) => getComputedStyle(document.documentElemen
 
 /* ---------------- plain-language judgements ---------------- */
 
-export const EDGE_MIN_TRADES = 10;
-export const EDGE_MIN_EXP = 0.1;
+export const EDGE_MIN_TRADES = EDGE_RULES.minTrades;
 
-export type Judgement = { key: 'none' | 'few' | 'edge' | 'marginal' | 'negative'; label: string; tone: '' | 'info' | 'up' | 'warn' | 'down' };
+export type Judgement = { key: 'none' | 'few' | 'edge' | 'inconsistent' | 'marginal' | 'negative'; label: string; tone: '' | 'info' | 'up' | 'warn' | 'down' };
 
-/** What a backtest (or a live record) says about one market, in words anyone can read. */
-export function judge(m: Pick<MetricsLite, 'trades' | 'expectancyR' | 'profitFactor'> | null | undefined): Judgement {
+/** What a backtest (or a live record) says about one market, in words anyone can read. Same rules the engine trades by. */
+export function judge(m: (Pick<MetricsLite, 'trades' | 'expectancyR' | 'profitFactor'> & Partial<Pick<BacktestCell, 'firstHalfR' | 'secondHalfR'>>) | null | undefined): Judgement {
   if (!m) return { key: 'none', label: 'Not tested yet', tone: '' };
-  if (m.trades < EDGE_MIN_TRADES) return { key: 'few', label: m.trades ? `Only ${m.trades} trade${m.trades > 1 ? 's' : ''}` : 'No trades', tone: 'info' };
-  if (m.expectancyR > EDGE_MIN_EXP && m.profitFactor >= 1.3) return { key: 'edge', label: 'Edge', tone: 'up' };
+  if (m.trades < EDGE_RULES.minTrades) return { key: 'few', label: m.trades ? `Only ${m.trades} trade${m.trades > 1 ? 's' : ''}` : 'No trades', tone: 'info' };
+  if (m.expectancyR > EDGE_RULES.minExpectancyR && m.profitFactor >= EDGE_RULES.minProfitFactor) {
+    if (m.firstHalfR !== undefined && !((m.firstHalfR ?? 0) > 0 && (m.secondHalfR ?? 0) > 0)) return { key: 'inconsistent', label: 'Inconsistent', tone: 'warn' };
+    return { key: 'edge', label: 'Edge', tone: 'up' };
+  }
   if (m.expectancyR > 0) return { key: 'marginal', label: 'Marginal', tone: 'warn' };
   return { key: 'negative', label: 'Loses money', tone: 'down' };
 }
 
-export const hasEdge = (c: BacktestCell | null) => judge(c).key === 'edge';
+export const hasEdge = (c: BacktestCell | null) => qualifies(c);

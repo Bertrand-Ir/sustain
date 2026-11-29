@@ -1,4 +1,4 @@
-import { CircleAlert, CircleCheck, Info, LayoutList, Moon, Power, RefreshCw, Settings2, Sun, TriangleAlert, X } from 'lucide-react';
+import { CandlestickChart, CircleAlert, CircleCheck, Info, LayoutList, Moon, Power, RefreshCw, Settings2, Sun, TriangleAlert, X } from 'lucide-react';
 import { useState } from 'react';
 import { api } from '../lib/api';
 import { money, signedMoney, signedPct, tone } from '../lib/format';
@@ -24,6 +24,10 @@ export function Sidebar() {
         <LayoutList size={19} strokeWidth={1.8} />
         <span className="nav-label">Strategies</span>
       </button>
+      <button className={`nav-btn ${route === 'charts' ? 'active' : ''}`} onClick={() => go('charts')} data-tip="Charts" aria-label="Charts" aria-current={route === 'charts' ? 'page' : undefined}>
+        <CandlestickChart size={19} strokeWidth={1.8} />
+        <span className="nav-label">Charts</span>
+      </button>
       <div className="spacer" />
       <button className="nav-btn hide-xs" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')} data-tip={theme === 'dark' ? 'Light mode' : 'Dark mode'} aria-label="Toggle theme">
         {theme === 'dark' ? <Sun size={18} strokeWidth={1.8} /> : <Moon size={18} strokeWidth={1.8} />}
@@ -47,7 +51,7 @@ export function TopBar() {
   const totalPnl = a ? a.equity - a.startingBalance : 0;
   const live = socket === 'open' && snap?.feed.connected;
   const running = a?.engineRunning ?? false;
-  const title = route === 'settings' ? 'Settings' : route === 'strategy' && strategyId ? styleOf(metas, strategyId).name : 'Strategies';
+  const title = route === 'settings' ? 'Settings' : route === 'charts' ? 'Charts' : route === 'strategy' && strategyId ? styleOf(metas, strategyId).name : 'Strategies';
 
   return (
     <header className="topbar">

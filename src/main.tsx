@@ -6,6 +6,7 @@ import { LockScreen } from './components/LockScreen';
 import { Sidebar, Toasts, TopBar, UpdateBanner } from './components/Shell';
 import { registerPwa } from './lib/pwa';
 import { boot, useStore } from './lib/store';
+import { Charts } from './pages/Charts';
 import { Settings } from './pages/Settings';
 import { Strategies } from './pages/Strategies';
 import { StrategyPage } from './pages/strategy/StrategyPage';
@@ -25,6 +26,7 @@ function App() {
       <main className={`main route-${route}`}>
         {route === 'strategies' && <Strategies />}
         {route === 'strategy' && <StrategyPage />}
+        {route === 'charts' && <Charts />}
         {route === 'settings' && <Settings />}
       </main>
       <Toasts />

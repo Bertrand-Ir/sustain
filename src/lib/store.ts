@@ -3,7 +3,7 @@ import type { Candle, LogEvent, ServerMessage, Snapshot, Timeframe } from '../..
 import { api, getKey, setLockedHandler, type Meta } from './api';
 import { applyTheme, initialTheme, type Theme } from './theme';
 
-export type Route = 'strategies' | 'strategy' | 'settings';
+export type Route = 'strategies' | 'strategy' | 'charts' | 'settings';
 export type StrategyTab = 'overview' | 'markets' | 'live' | 'backtest' | 'journal' | 'rules';
 export const STRATEGY_TABS: StrategyTab[] = ['overview', 'markets', 'live', 'backtest', 'journal', 'rules'];
 
@@ -36,9 +36,12 @@ interface State extends Location {
   market: Record<string, Market>;
   /** Market to pre-fill on the Backtest tab (set from the Markets tab). */
   backtestPreset: Market | null;
+  /** Market shown on the Charts page. */
+  chartMarket: Market;
+  setChartMarket: (m: Market) => void;
   toasts: Toast[];
   setTheme: (t: Theme) => void;
-  go: (r: 'strategies' | 'settings') => void;
+  go: (r: 'strategies' | 'charts' | 'settings') => void;
   openStrategy: (id: string, tab?: StrategyTab, market?: Market) => void;
   setMarket: (strategyId: string, m: Market) => void;
   toast: (t: Omit<Toast, 'id'>) => void;
@@ -50,6 +53,7 @@ const fromHash = (): Location => {
   const [a, id, tab] = location.hash.replace(/^#\/?/, '').split('/');
   if (a === 'strategy' && id) return { route: 'strategy', strategyId: decodeURIComponent(id), tab: STRATEGY_TABS.includes(tab as StrategyTab) ? (tab as StrategyTab) : 'overview' };
   if (a === 'settings') return { route: 'settings', strategyId: null, tab: 'overview' };
+  if (a === 'charts') return { route: 'charts', strategyId: null, tab: 'overview' };
   return { route: 'strategies', strategyId: null, tab: 'overview' };
 };
 
@@ -68,6 +72,11 @@ export const useStore = create<State>((set, get) => ({
   ...fromHash(),
   market: JSON.parse(localStorage.getItem('sustain.market') ?? '{}'),
   backtestPreset: null,
+  chartMarket: JSON.parse(localStorage.getItem('sustain.chart') ?? 'null') ?? { symbol: 'BTCUSDT', tf: '1h' },
+  setChartMarket: (m) => {
+    localStorage.setItem('sustain.chart', JSON.stringify(m));
+    set({ chartMarket: m });
+  },
   toasts: [],
   setTheme: (t) => {
     applyTheme(t);

@@ -73,7 +73,7 @@ async function download(symbol: string, tf: Timeframe, count: number, endTime: n
   // keep memory bounded: drop stale entries, then the oldest
   for (const [k, v] of cache) if (now - v.at > 10 * 60_000) cache.delete(k);
   cache.set(key, { at: now, candles: result });
-  while (cache.size > 60) cache.delete(cache.keys().next().value!);
+  while (cache.size > 30) cache.delete(cache.keys().next().value!);
   return result;
 }
 

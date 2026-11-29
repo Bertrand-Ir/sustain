@@ -228,11 +228,14 @@ export interface BacktestCell extends MetricsLite {
   /** Sums of winning and losing R, so profit factor can be combined across markets. */
   sumWinR: number;
   sumLossR: number;
+  /** Average R of the older and the newer half of the trades: an edge should hold in both. */
+  firstHalfR: number;
+  secondHalfR: number;
   /** Equity sampled to ~24 points, for sparklines. */
   curve: number[];
 }
 
-export type ScenarioStatus = 'paused' | 'warming' | 'watching' | 'armed' | 'in-position' | 'halted' | 'error';
+export type ScenarioStatus = 'paused' | 'standby' | 'warming' | 'watching' | 'armed' | 'in-position' | 'halted' | 'error';
 
 /** One strategy running on one market (coin × timeframe) with its own isolated slice of capital. */
 export interface ScenarioView {
@@ -250,6 +253,8 @@ export interface ScenarioView {
   pending: Setup | null;
   live: MetricsLite;
   backtest: BacktestCell | null;
+  /** Passed its backtest, so it trades live. Other markets are only watched. */
+  approved: boolean;
 }
 
 export interface StrategyBacktestSummary {
@@ -258,7 +263,7 @@ export interface StrategyBacktestSummary {
   winRate: number;
   profitFactor: number;
   marketsTested: number;
-  marketsWithEdge: number; // ≥ 10 trades and expectancy > +0.10R
+  marketsWithEdge: number; // markets that pass every rule in shared/edge.ts
   done: number;
   total: number;
   running: boolean;
@@ -279,6 +284,8 @@ export interface StrategyView {
   backtest: StrategyBacktestSummary;
   openPositions: number;
   pendingOrders: number;
+  /** Markets traded live (passed their backtest). */
+  approvedMarkets: number;
   scenarios: ScenarioView[];
 }
 

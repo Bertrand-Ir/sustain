@@ -4,6 +4,10 @@ import { useStore } from './store';
 
 /** Hideable sections per page. Pages without an entry have no Layout menu. Order = order in the menu. */
 export const PANELS: Record<string, { id: string; label: string }[]> = {
+  charts: [
+    { id: 'chart', label: 'Chart' },
+    { id: 'markets', label: 'Market list' },
+  ],
   'strategy-live': [
     { id: 'markets', label: 'Market picker' },
     { id: 'chart', label: 'Chart' },
@@ -29,6 +33,7 @@ export const PANELS: Record<string, { id: string; label: string }[]> = {
 };
 
 export const PAGE_TITLES: Record<string, string> = {
+  charts: 'Charts',
   'strategy-live': 'Live',
   'strategy-backtest': 'Backtest',
   'strategy-journal': 'Journal',

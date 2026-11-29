@@ -46,6 +46,7 @@ export function StrategyTag({ id, size = 22 }: { id: StrategyId; size?: number }
 
 const STATUS: Record<ScenarioStatus, { label: string; cls: string; pulse?: boolean }> = {
   paused: { label: 'Paused', cls: '' },
+  standby: { label: 'Not traded', cls: '' },
   warming: { label: 'Warming up', cls: 'info', pulse: true },
   watching: { label: 'Watching', cls: 'info', pulse: true },
   armed: { label: 'Order armed', cls: 'brand' },

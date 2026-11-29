@@ -1,4 +1,5 @@
-import { CandlestickChart, FlaskConical, Grid3x3, Info, List, RefreshCw } from 'lucide-react';
+import { CandlestickChart, CircleCheck, CircleDashed, FlaskConical, Grid3x3, Info, List, RefreshCw } from 'lucide-react';
+import { edgeChecks } from '../../../shared/edge';
 import { useMemo, useState } from 'react';
 import type { ScenarioView, StrategyView } from '../../../shared/types';
 import { Sparkline } from '../../components/chart/EquityChart';
@@ -157,6 +158,26 @@ function MarketDetail({ s, m }: { s: StrategyView; m: ScenarioView }) {
             <span className="faint">Live so far</span>
             <span className={`pill ${liveJudge.tone}`}>{m.live.trades ? liveJudge.label : 'No trades yet'}</span>
           </div>
+        </div>
+
+        <div className={`traded ${m.approved ? 'on' : ''}`}>
+          <div className="row between">
+            <b>{m.approved ? 'Traded live' : 'Not traded live'}</b>
+            <span className="faint" style={{ fontSize: 11.5 }}>
+              {m.approved ? 'passed every backtest check' : b ? 'needs every check to pass' : 'waiting for its backtest'}
+            </span>
+          </div>
+          <ul>
+            {edgeChecks(b).map((c) => (
+              <li key={c.key} className={c.pass ? 'pass' : ''}>
+                {c.pass ? <CircleCheck size={14} /> : <CircleDashed size={14} />}
+                <span className="grow">{c.label}</span>
+                <span className="num">
+                  <b>{c.value}</b> <span className="faint">{c.target}</span>
+                </span>
+              </li>
+            ))}
+          </ul>
         </div>
 
         <div className="vs-table">

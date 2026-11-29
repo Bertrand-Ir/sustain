@@ -81,8 +81,9 @@ export function MarketGrid({
                 className={`mcell ${cellClass(st, metric)} ${selected === s.id ? 'on' : ''}`}
                 onClick={() => onSelect?.(s)}
                 aria-label={`${base(sym)} ${tf}: ${cellText(st, metric)}${st ? `, ${st.trades} trades` : ''}`}
-                title={`${base(sym)} ${tf} · ${st ? `${st.trades} trades` : 'not tested yet'}`}
+                title={`${base(sym)} ${tf} · ${st ? `${st.trades} trades` : 'not tested yet'}${s.approved ? ' · traded live' : ''}`}
               >
+                {s.approved && <span className="live-mark" aria-label="Traded live" />}
                 <b className="num">{cellText(st, metric)}</b>
                 {metric !== 'trades' && st && <small className="num">{st.trades}t</small>}
                 {open && <i className={s.position ? (s.position.side === 'short' ? 'down' : 'up') : 'faint'}>{open}</i>}
@@ -153,6 +154,10 @@ export function GridLegend({ metric }: { metric: GridMetric }) {
           Under {EDGE_MIN_TRADES} trades: too few to judge
         </span>
       )}
+      <span>
+        <i className="live-mark static" />
+        Traded live (passed its backtest)
+      </span>
     </div>
   );
 }

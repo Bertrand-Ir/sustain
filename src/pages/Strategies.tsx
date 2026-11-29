@@ -28,8 +28,8 @@ export function Strategies() {
       <header className="page-intro">
         <h2>Strategies</h2>
         <p>
-          Each strategy paper-trades all {meta.symbols.length} coins on {meta.gridTimeframes.length} timeframes ({markets} markets) with its own {money(snap.account.strategyCapital, 0)}, and is backtested on the same {markets} markets. Open one to
-          see where its edge is.
+          Every strategy is backtested on all {meta.symbols.length} coins × {meta.gridTimeframes.length} timeframes ({markets} markets). It paper-trades live only where its backtest found an edge, with its own{' '}
+          {money(snap.account.strategyCapital, 0)} spread over those markets. Backtests are redone daily, so markets can join or drop out.
         </p>
       </header>
 
@@ -83,8 +83,8 @@ function StrategyRow({ s, onOpen }: { s: StrategyView; onOpen: () => void }) {
           <div className="srow-title">{st.name}</div>
           <div className="srow-tag ellipsis">{st.meta?.tagline}</div>
           <div className="srow-status">
-            <span className={`dot ${s.enabled ? 'live' : ''}`} />
-            {s.enabled ? `Trading ${s.scenarios.length} markets` : 'Paused'}
+            <span className={`dot ${s.enabled && s.approvedMarkets ? 'live' : ''}`} />
+            {!s.enabled ? 'Paused' : s.approvedMarkets ? `Trading ${s.approvedMarkets} of ${s.scenarios.length} markets` : s.backtest.running ? 'Waiting for backtests' : 'No market passed its backtest'}
             {s.openPositions > 0 && <span className="chip-mini up">{s.openPositions} open</span>}
             {s.pendingOrders > 0 && (
               <span className="chip-mini">

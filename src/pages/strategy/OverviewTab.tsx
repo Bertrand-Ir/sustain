@@ -20,6 +20,7 @@ export function OverviewTab({ s }: { s: StrategyView }) {
     .reverse()
     .filter((x) => x.backtest!.expectancyR < 0);
   const losing = tested.filter((x) => judge(x.backtest).key === 'negative').length;
+  const live = s.scenarios.filter((x) => x.approved);
   const days = Math.max(0, Math.floor((Date.now() - s.createdAt) / 86_400_000));
   const missingTrades = Math.max(0, SAMPLE_TARGET - s.live.trades);
   const missingDays = Math.max(0, 30 - days);
@@ -48,15 +49,21 @@ export function OverviewTab({ s }: { s: StrategyView }) {
           </li>
           <li>
             <b>Live on paper:</b>{' '}
+            {s.approvedMarkets ? (
+              <>
+                it trades only the <b>{s.approvedMarkets}</b> market{s.approvedMarkets > 1 ? 's' : ''} that passed the backtest
+                {live.length ? `: ${live.map((x) => `${base(x.symbol)} ${x.timeframe}`).join(', ')}` : ''}. The {money(s.capital, 0)} is spread over them; the other markets are only watched.{' '}
+              </>
+            ) : (
+              <>{bt.running ? 'it starts trading as soon as a market passes its backtest. ' : 'no market passed the backtest, so it is not trading. It keeps watching and re-tests every market daily. '}</>
+            )}
             {s.live.trades ? (
               <>
-                since {date(s.createdAt)} it has taken {s.live.trades} trade{s.live.trades > 1 ? 's' : ''}, averaging <span className={tone(s.live.expectancyR)}>{signedR(s.live.expectancyR)}</span>. The {money(s.capital, 0)} is now{' '}
+                Since {date(s.createdAt)} it has taken {s.live.trades} trade{s.live.trades > 1 ? 's' : ''}, averaging <span className={tone(s.live.expectancyR)}>{signedR(s.live.expectancyR)}</span>, and the {money(s.capital, 0)} is now{' '}
                 <b>{money(s.equity)}</b>.
               </>
             ) : (
-              <>
-                no trades yet. It is watching {s.scenarios.length} markets and only enters when every rule lines up. The {money(s.capital, 0)} is split evenly, {money(s.capital / s.scenarios.length)} per market.
-              </>
+              s.approvedMarkets > 0 && 'No live trades yet: it only enters when every rule lines up.'
             )}
           </li>
           <li>
@@ -67,16 +74,6 @@ export function OverviewTab({ s }: { s: StrategyView }) {
                 ? 'live results are negative so far. Check the Markets tab for coins and timeframes where it does work, or adjust the rules.'
                 : `keep collecting evidence: ${missingTrades ? `${missingTrades} more trade${missingTrades > 1 ? 's' : ''}` : ''}${missingTrades && missingDays ? ' and ' : ''}${missingDays ? `${missingDays} more day${missingDays > 1 ? 's' : ''}` : ''} before deciding about live money.`}
           </li>
-          {best.length > 0 && (
-            <li>
-              <b>Where the potential is:</b>{' '}
-              {best
-                .slice(0, 3)
-                .map((b, i) => `${i ? (i === Math.min(best.length, 3) - 1 ? ' and ' : ', ') : ''}${base(b.symbol)} ${b.timeframe}`)
-                .join('')}
-              .
-            </li>
-          )}
         </ul>
       </section>
 
@@ -175,7 +172,7 @@ export function OverviewTab({ s }: { s: StrategyView }) {
             <MarketList items={best} onOpen={(x) => open(s.id, 'markets', { symbol: x.symbol, tf: x.timeframe })} />
           ) : (
             <span className="faint" style={{ fontSize: 12.5 }}>
-              {bt.marketsTested ? `No market has an edge in backtests yet (needs ≥ ${EDGE_MIN_TRADES} trades and > +0.10R).` : 'Waiting for backtests…'}
+              {bt.marketsTested ? `No market passes the backtest yet (≥ ${EDGE_MIN_TRADES} trades, > +0.10R per trade, profit factor ≥ 1.3, and profitable in both older and recent history).` : 'Waiting for backtests…'}
             </span>
           )}
           {worst.length > 0 && (
