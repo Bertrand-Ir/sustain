@@ -66,6 +66,10 @@ class Runner {
   private failures = 0;
   /** Binance paused history downloads; the market starts (and replays what it missed) when it may. */
   waitingForBinance = false;
+  /** Subscribed to live candles (from the very start, before history is loaded). */
+  private live = false;
+  /** Closed live candles that arrived while history was still loading. */
+  private buffer: Candle[] = [];
   /** The settings this runner was built with (a traded market uses its own tuned settings). */
   paramsSig: string;
   /** What the strategy noticed recently on this market (structure, zones, sweeps…). Not persisted. */
@@ -106,6 +110,11 @@ class Runner {
   }
 
   async start() {
+    // live prices first: they need no history and aren't touched by API limits
+    if (!this.live) {
+      this.live = true;
+      this.engine.feed.acquire(this.symbol, this.tf);
+    }
     this.warming = true;
     this.error = null;
     this.waitingForBinance = false;
@@ -121,7 +130,16 @@ class Runner {
         const signals = this.strategy.push(c);
         if (live) this.handleSignals(signals, c);
       }
-      const last = candles[candles.length - 1];
+      // candles that closed live while the history was loading: they happened, so they count
+      // (the downloaded array is shared through the cache, so it is never modified)
+      let last: Candle | undefined = candles[candles.length - 1];
+      for (const c of this.buffer) {
+        if (last && c.t <= last.t) continue;
+        this.handleBroker(this.broker.process(c.t, c.o, c.h, c.l, c.c));
+        this.handleSignals(this.strategy.push(c), c);
+        last = c;
+      }
+      this.buffer = [];
       if (last) {
         this.lastPrice = last.c;
         if (catchUpFrom === null && this.accepting && !this.broker.position && !this.broker.pending) {
@@ -131,16 +149,17 @@ class Runner {
         this.lastCandleAt = last.t;
       }
       this.warming = false;
-      this.engine.feed.acquire(this.symbol, this.tf);
       this.engine.persist(this);
       this.failures = 0;
       this.note('info', `Online · analysing ${candles.length} candles.`);
     } catch (e) {
       this.waitingForBinance = e instanceof RateLimitError;
       this.error = this.waitingForBinance ? null : (e as Error).message;
-      // wait out a Binance pause (spread over a minute so 120 markets don't all knock at once);
+      // wait out a Binance pause (markets spread over 20 s so they don't all knock at once);
       // other failures back off from 30 s up to 10 min
-      const wait = e instanceof RateLimitError ? e.until - Date.now() + Math.random() * 60_000 : Math.min(600_000, 30_000 * 2 ** this.failures++);
+      // the 3 strategies on one market retry together, so they share one download
+      const spread = [...`${this.symbol}:${this.tf}`].reduce((h, ch) => (h * 31 + ch.charCodeAt(0)) % 20_000, 7);
+      const wait = e instanceof RateLimitError ? e.until - Date.now() + spread : Math.min(600_000, 30_000 * 2 ** this.failures++);
       this.note('warn', `Could not load market data: ${(e as Error).message}. Retrying in ${Math.round(wait / 1000)}s; missed candles will be replayed.`);
       setTimeout(() => !this.stopped && this.start(), wait);
     }
@@ -149,12 +168,23 @@ class Runner {
 
   stop() {
     this.stopped = true;
-    if (!this.warming) this.engine.feed.release(this.symbol, this.tf);
+    if (this.live) this.engine.feed.release(this.symbol, this.tf);
+    this.live = false;
   }
 
   onKline(u: KlineUpdate) {
-    if (this.warming || this.stopped) return;
+    if (this.stopped) return;
     const c = u.candle;
+    if (this.warming) {
+      // still loading history: keep the price current and remember closed candles for later
+      this.lastPrice = c.c;
+      if (u.closed && !this.buffer.some((b) => b.t === c.t)) {
+        this.buffer.push(c);
+        if (this.buffer.length > 500) this.buffer.shift();
+        this.engine.dirty();
+      }
+      return;
+    }
     if (this.lastCandleAt !== null && c.t <= this.lastCandleAt) return;
     const prev = this.lastPrice ?? c.o;
     let hi: number;
@@ -747,7 +777,7 @@ export class Engine extends EventEmitter {
       this.btQueue = this.btQueue.filter((q) => !group.includes(q));
       for (const q of group) this.btActive.add(q.id);
       try {
-        const candles = await fetchCandles(first.symbol, first.tf, BT_CANDLES[first.tf], undefined, true);
+        const candles = await fetchCandles(first.symbol, first.tf, BT_CANDLES[first.tf], undefined, true, true);
         for (const q of group) {
           const { strategyId } = parseScenario(q.id);
           if (!this.state.strategies[strategyId]) continue;
@@ -797,7 +827,7 @@ export class Engine extends EventEmitter {
   /** A custom backtest from the strategy page. */
   async backtest(input: { strategyId: StrategyId; symbol: string; timeframe: Timeframe; params?: ParamValues; candles: number; capital: number; endTime?: number }): Promise<BacktestResult> {
     const n = Math.max(300, Math.min(20_000, Math.round(input.candles)));
-    const candles = await fetchCandles(input.symbol, input.timeframe, n, input.endTime);
+    const candles = await fetchCandles(input.symbol, input.timeframe, n, input.endTime, false, true);
     const a = this.state.account;
     const params = normalizeParams(input.strategyId, input.params, a.rules);
     return runBacktestAsync({

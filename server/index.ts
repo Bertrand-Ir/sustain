@@ -9,7 +9,7 @@ import type { ClientMessage, ServerMessage, Timeframe } from '../shared/types.js
 import { GRID_TIMEFRAMES, SYMBOLS, TIMEFRAMES } from '../shared/types.js';
 import { BT_CANDLES, EDGE, Engine } from './engine/engine.js';
 import { isStrategy, STRATEGIES } from './engine/strategies/index.js';
-import { fetchCandles, type KlineUpdate } from './market.js';
+import { fetchCandles, restStatus, type KlineUpdate } from './market.js';
 import { startKeepAlive } from './keepalive.js';
 import { flush, freshState, load, storageIsEphemeral, storageName } from './store.js';
 
@@ -28,7 +28,7 @@ app.use(express.json({ limit: '256kb' }));
 // Public: used by the keep-alive pinger and the host's health check.
 app.get('/api/health', (_req, res) => {
   res.set('Cache-Control', 'no-store');
-  res.json({ ok: true, uptime: Math.round((Date.now() - startedAt) / 1000), markets: engine.runners.size, feed: engine.feed.connected });
+  res.json({ ok: true, uptime: Math.round((Date.now() - startedAt) / 1000), markets: engine.runners.size, feed: engine.feed.connected, binance: restStatus() });
 });
 
 const safeEqual = (a: string, b: string) => {
@@ -67,7 +67,7 @@ app.get(
     if (!isSymbol(symbol) || !isTf(tf)) throw new Error('Bad symbol or timeframe');
     const limit = Math.min(5000, Math.max(50, Number(req.query.limit ?? 1000)));
     const end = req.query.end ? Number(req.query.end) : undefined;
-    return fetchCandles(symbol, tf, limit, end);
+    return fetchCandles(symbol, tf, limit, end, false, true);
   }),
 );
 
@@ -84,13 +84,28 @@ app.patch(
     return engine.updateStrategy(strategyParam(req), { enabled: typeof b.enabled === 'boolean' ? b.enabled : undefined, params: b.params && typeof b.params === 'object' ? b.params : undefined });
   }),
 );
-app.post('/api/strategies/:id/reset', wrap((req) => engine.resetStrategy(strategyParam(req))));
-app.post('/api/strategies/:id/backtests', wrap((req) => engine.queueStaleBacktests(strategyParam(req))));
+app.post(
+  '/api/strategies/:id/reset',
+  wrap((req) => engine.resetStrategy(strategyParam(req))),
+);
+app.post(
+  '/api/strategies/:id/backtests',
+  wrap((req) => engine.queueStaleBacktests(strategyParam(req))),
+);
 
 /* one strategy on one market */
-app.get('/api/scenarios/:id/analysis', wrap((req) => engine.analysis(String(req.params.id))));
-app.post('/api/scenarios/:id/close', wrap((req) => engine.closePosition(String(req.params.id))));
-app.post('/api/scenarios/:id/cancel', wrap((req) => engine.cancelOrder(String(req.params.id))));
+app.get(
+  '/api/scenarios/:id/analysis',
+  wrap((req) => engine.analysis(String(req.params.id))),
+);
+app.post(
+  '/api/scenarios/:id/close',
+  wrap((req) => engine.closePosition(String(req.params.id))),
+);
+app.post(
+  '/api/scenarios/:id/cancel',
+  wrap((req) => engine.cancelOrder(String(req.params.id))),
+);
 
 app.post(
   '/api/backtest',
@@ -103,11 +118,23 @@ app.post(
 );
 
 app.get('/api/trades', (_req, res) => res.json(engine.state.trades.filter((t) => t.source === 'live')));
-app.patch('/api/trades/:id', wrap((req) => engine.annotateTrade(String(req.params.id), req.body ?? {})));
+app.patch(
+  '/api/trades/:id',
+  wrap((req) => engine.annotateTrade(String(req.params.id), req.body ?? {})),
+);
 
-app.post('/api/engine', wrap((req) => engine.setEngine(!!req.body?.running)));
-app.patch('/api/account', wrap((req) => engine.updateAccount(req.body ?? {})));
-app.post('/api/account/reset', wrap((req) => engine.reset(Number(req.body?.strategyCapital ?? 100))));
+app.post(
+  '/api/engine',
+  wrap((req) => engine.setEngine(!!req.body?.running)),
+);
+app.patch(
+  '/api/account',
+  wrap((req) => engine.updateAccount(req.body ?? {})),
+);
+app.post(
+  '/api/account/reset',
+  wrap((req) => engine.reset(Number(req.body?.strategyCapital ?? 100))),
+);
 
 // production: serve the built terminal
 const dist = path.resolve(process.cwd(), 'dist');

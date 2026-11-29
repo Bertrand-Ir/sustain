@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events';
 import type { Candle, Timeframe } from '../shared/types.js';
 import { TF_MS } from '../shared/types.js';
+import { bulkRange, bulkStats } from './bulk.js';
 
 // Binance public market-data endpoints (no API key, read-only).
 const REST = process.env.BINANCE_REST_URL ?? 'https://data-api.binance.vision/api/v3/klines';
@@ -12,15 +13,20 @@ const parse = (k: Raw): Candle => ({ t: k[0], o: +k[1], h: +k[2], l: +k[3], c: +
 const cache = new Map<string, { at: number; candles: Candle[] }>();
 const inflight = new Map<string, Promise<Candle[]>>();
 
-/** Fetch the most recent `count` CLOSED candles (paginates beyond 1000). Identical concurrent requests share one download. */
-export async function fetchCandles(symbol: string, tf: Timeframe, count: number, endTime?: number, background = false): Promise<Candle[]> {
+/**
+ * The most recent `count` CLOSED candles. History comes from Binance's bulk files (no API budget);
+ * the API only fills the newest day or two. Identical concurrent requests share one download.
+ * - background: backtests; queued behind anything trading needs.
+ * - partialOk: when the API is paused, return what the bulk files have (charts, backtests) instead of failing.
+ */
+export async function fetchCandles(symbol: string, tf: Timeframe, count: number, endTime?: number, background = false, partialOk = false): Promise<Candle[]> {
   const key = `${symbol}:${tf}:${count}:${endTime ?? 'now'}`;
   const hit = cache.get(key);
   const ttl = endTime ? 3_600_000 : Math.min(TF_MS[tf] / 3, 60_000);
   if (hit && Date.now() - hit.at < ttl) return hit.candles;
   const running = inflight.get(key);
   if (running) return running;
-  const p = download(symbol, tf, count, endTime, key, background).finally(() => inflight.delete(key));
+  const p = download(symbol, tf, count, endTime, key, background, partialOk).finally(() => inflight.delete(key));
   inflight.set(key, p);
   return p;
 }
@@ -50,7 +56,8 @@ export const restEvents = new EventEmitter();
 let pausedUntil = 0;
 let usedWeight = 0;
 
-export const restStatus = () => ({ pausedUntil: pausedUntil > Date.now() ? pausedUntil : null, usedWeight });
+let apiRequests = 0;
+export const restStatus = () => ({ pausedUntil: pausedUntil > Date.now() ? pausedUntil : null, usedWeight, apiRequests, bulkFiles: bulkStats().filesFetched });
 
 function pause(until: number, why: string) {
   if (until <= pausedUntil) return;
@@ -114,26 +121,69 @@ async function getRows(url: string, background = false): Promise<Raw[]> {
   }
 }
 
-async function download(symbol: string, tf: Timeframe, count: number, endTime: number | undefined, key: string, background: boolean): Promise<Candle[]> {
+async function download(symbol: string, tf: Timeframe, count: number, endTime: number | undefined, key: string, background: boolean, partialOk: boolean): Promise<Candle[]> {
+  const end = endTime ?? Date.now();
+  const ms = TF_MS[tf];
+  const from = end - (count + 2) * ms;
+  // complete months always come from bulk files. The current month: daily files for 5m/15m (one
+  // file = a day of candles); for 1h and up one API request covers it, unless the API is paused.
+  const dailyFiles = ms <= 900_000 || Date.now() < pausedUntil;
+  let older: Candle[] = [];
+  try {
+    older = await bulkRange(symbol, tf, from, end, background, dailyFiles);
+  } catch {
+    older = []; // bulk files unreachable: the API does it all, as before
+  }
+  const lastT = () => (older.length ? older[older.length - 1].t : null);
+  const needed = () => {
+    const t = lastT();
+    return t === null ? count : Math.min(count, Math.ceil((end - t) / ms) + 1);
+  };
+  let recent: Candle[] = [];
+  let partial = false;
+  try {
+    if (needed() > 0) recent = await apiCandles(symbol, tf, needed(), endTime, background);
+  } catch (e) {
+    // the API can't help right now: take what the daily files have, then decide
+    if (!dailyFiles) {
+      const t = lastT();
+      const extra = await bulkRange(symbol, tf, t === null ? from : t + ms, end, background, true).catch(() => [] as Candle[]);
+      older = [...older, ...extra];
+    }
+    if (!(partialOk && older.length)) throw e;
+    partial = true; // charts and backtests can live without the last day or two
+  }
+  const byT = new Map<number, Candle>();
+  for (const c of older) byT.set(c.t, c);
+  for (const c of recent) byT.set(c.t, c);
+  const now = Date.now();
+  const result = [...byT.values()]
+    .sort((a, b) => a.t - b.t)
+    .filter((c) => c.t + ms <= (endTime ?? now))
+    .slice(-count);
+  if (partial) return result; // not cached: the full version is fetched once the API is back
+  // keep memory bounded: drop stale entries, then the oldest
+  for (const [k, v] of cache) if (now - v.at > 10 * 60_000) cache.delete(k);
+  cache.set(key, { at: now, candles: result });
+  while (cache.size > 30) cache.delete(cache.keys().next().value!);
+  return result;
+}
+
+/** The newest `count` candles from the API (paginated backwards, 1,000 per request). */
+async function apiCandles(symbol: string, tf: Timeframe, count: number, endTime: number | undefined, background: boolean): Promise<Candle[]> {
   const out: Candle[] = [];
   let end = endTime ?? Date.now();
   while (out.length < count) {
     const limit = Math.min(1000, count - out.length + 1);
     const url = `${REST}?symbol=${symbol}&interval=${tf}&limit=${limit}&endTime=${end}`;
     const rows = (await getRows(url, background)).map(parse);
+    apiRequests++;
     if (!rows.length) break;
     out.unshift(...rows.filter((r) => !out.length || r.t < out[0].t));
     end = rows[0].t - 1;
     if (rows.length < limit) break;
   }
-  const now = Date.now();
-  const closed = out.filter((c) => c.t + TF_MS[tf] <= (endTime ?? now));
-  const result = closed.slice(-count);
-  // keep memory bounded: drop stale entries, then the oldest
-  for (const [k, v] of cache) if (now - v.at > 10 * 60_000) cache.delete(k);
-  cache.set(key, { at: now, candles: result });
-  while (cache.size > 30) cache.delete(cache.keys().next().value!);
-  return result;
+  return out;
 }
 
 export interface KlineUpdate {
