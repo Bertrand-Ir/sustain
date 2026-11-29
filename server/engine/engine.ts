@@ -13,6 +13,8 @@ import { fmt } from './strategies/common.js';
 import { createStrategy, getMeta, normalizeParams, STRATEGIES } from './strategies/index.js';
 
 const WARMUP = 1000;
+/** A market keeps its candles in memory; past this many it rebuilds from its own latest WARMUP (no download). */
+const REBASE_AT = 3000;
 /**
  * History used for the automatic backtest of each timeframe: ≈ 35 days of 5m, 83 days of 15m,
  * 250 days of 1h, 500 days of 4h and 4 years of 1d. Longer history = more trades = fewer flukes.
@@ -62,6 +64,8 @@ class Runner {
   lastCandleAt: number | null;
   stopped = false;
   private failures = 0;
+  /** Binance paused history downloads; the market starts (and replays what it missed) when it may. */
+  waitingForBinance = false;
   /** The settings this runner was built with (a traded market uses its own tuned settings). */
   paramsSig: string;
   /** What the strategy noticed recently on this market (structure, zones, sweeps…). Not persisted. */
@@ -77,6 +81,8 @@ class Runner {
     public tf: Timeframe,
     persisted: PersistedScenario,
     private engine: Engine,
+    /** Candles this market already has (rebuilds): no download needed. */
+    private seed?: Candle[],
   ) {
     this.paramsSig = JSON.stringify(engine.marketParams(id, strategyId));
     this.strategy = createStrategy(strategyId, engine.marketParams(id, strategyId));
@@ -102,8 +108,10 @@ class Runner {
   async start() {
     this.warming = true;
     this.error = null;
+    this.waitingForBinance = false;
     try {
-      const candles = await fetchCandles(this.symbol, this.tf, WARMUP);
+      const candles = this.seed ?? (await fetchCandles(this.symbol, this.tf, WARMUP));
+      this.seed = undefined;
       if (this.stopped) return;
       const catchUpFrom = this.lastCandleAt;
       for (const c of candles) {
@@ -128,11 +136,12 @@ class Runner {
       this.failures = 0;
       this.note('info', `Online · analysing ${candles.length} candles.`);
     } catch (e) {
-      this.error = (e as Error).message;
+      this.waitingForBinance = e instanceof RateLimitError;
+      this.error = this.waitingForBinance ? null : (e as Error).message;
       // wait out a Binance pause (spread over a minute so 120 markets don't all knock at once);
       // other failures back off from 30 s up to 10 min
       const wait = e instanceof RateLimitError ? e.until - Date.now() + Math.random() * 60_000 : Math.min(600_000, 30_000 * 2 ** this.failures++);
-      this.note('warn', `Could not load market data: ${this.error}. Retrying in ${Math.round(wait / 1000)}s.`);
+      this.note('warn', `Could not load market data: ${(e as Error).message}. Retrying in ${Math.round(wait / 1000)}s; missed candles will be replayed.`);
       setTimeout(() => !this.stopped && this.start(), wait);
     }
     this.engine.dirty();
@@ -170,6 +179,7 @@ class Runner {
       this.lastCandleAt = c.t;
       this.engine.persist(this);
       this.engine.dirty();
+      if (this.strategy.candles.length > REBASE_AT) this.engine.rebuild(this);
     } else if (events.length) this.engine.dirty();
     else if (this.broker.position) this.engine.dirty('tick');
   }
@@ -203,6 +213,7 @@ class Runner {
   }
 
   status(): { status: ScenarioStatus; text: string } {
+    if (this.waitingForBinance) return { status: 'warming', text: 'Waiting for Binance to allow history downloads. Missed candles will be replayed.' };
     if (this.error) return { status: 'error', text: this.error };
     if (this.warming) return { status: 'warming', text: 'Loading history and mapping structure' };
     if (this.broker.halted) return { status: 'halted', text: 'Daily loss limit hit. Resumes 00:00 UTC' };
@@ -252,7 +263,9 @@ export class Engine extends EventEmitter {
         const cell = this.state.backtests[id];
         if (cell && cell.paramsKey === this.paramsKey(meta.id) && qualifies(cell)) this.approved.add(id);
       }
-    for (const meta of STRATEGIES) for (const m of GRID) this.spawn(meta.id, m.symbol, m.tf);
+    // traded markets first, so they are live again soonest after a restart
+    const all = STRATEGIES.flatMap((meta) => GRID.map((m) => ({ meta, m, traded: this.approved.has(scenarioId(meta.id, m.symbol, m.tf)) })));
+    for (const x of [...all.filter((x) => x.traded), ...all.filter((x) => !x.traded)]) this.spawn(x.meta.id, x.m.symbol, x.m.tf);
     for (const meta of STRATEGIES) this.refreshApprovals(meta.id, true);
     // live markets load their history first; the backtest queue starts a little later
     setTimeout(() => this.queueStaleBacktests(), 20_000);
@@ -295,11 +308,22 @@ export class Engine extends EventEmitter {
     return { makerFee: a.makerFee, takerFee: a.takerFee, slippage: a.slippage, riskPct: Number(p.riskPct), leverage: Number(p.leverage), dailyLossLimitPct: a.rules.dailyLossLimitPct };
   }
 
-  private spawn(strategyId: StrategyId, symbol: string, tf: Timeframe) {
+  /** Start a market. With `from` (a running market being rebuilt) it reuses that market's candles and notes instead of downloading. */
+  private spawn(strategyId: StrategyId, symbol: string, tf: Timeframe, from?: Runner) {
     const id = scenarioId(strategyId, symbol, tf);
-    const r = new Runner(id, strategyId, symbol, tf, this.state.scenarios[id], this);
+    const seed = from && !from.warming && from.strategy.candles.length ? from.strategy.candles.slice(-WARMUP) : undefined;
+    const r = new Runner(id, strategyId, symbol, tf, this.state.scenarios[id], this, seed);
+    if (from) r.notes = from.notes;
     this.runners.set(id, r);
     void r.start();
+  }
+
+  /** Rebuild a market's analysis from its own latest candles (keeps memory bounded; no download). */
+  rebuild(r: Runner) {
+    if (r.stopped || this.runners.get(r.id) !== r) return;
+    this.persist(r);
+    r.stop();
+    this.spawn(r.strategyId, r.symbol, r.tf, r);
   }
 
   private runnersOf(strategyId: StrategyId) {
@@ -343,7 +367,7 @@ export class Engine extends EventEmitter {
       if (r.broker.pending && !r.broker.position) r.broker.cancel();
       this.persist(r);
       r.stop();
-      this.spawn(strategyId, r.symbol, r.tf);
+      this.spawn(strategyId, r.symbol, r.tf, r);
     }
     for (const r of removed) {
       if (!quiet) this.log(r, 'info', `${r.symbol.replace('USDT', '')} ${r.tf}: no longer passes its backtest, so it stops taking new trades.`);
@@ -580,7 +604,7 @@ export class Engine extends EventEmitter {
         r.broker.cancel();
         this.persist(r);
         r.stop();
-        this.spawn(id, r.symbol, r.tf);
+        this.spawn(id, r.symbol, r.tf, r);
       }
       this.log(id, 'info', `${name} settings updated. Re-analysing all markets and re-running every backtest.`);
       this.queueStaleBacktests();
@@ -723,7 +747,7 @@ export class Engine extends EventEmitter {
       this.btQueue = this.btQueue.filter((q) => !group.includes(q));
       for (const q of group) this.btActive.add(q.id);
       try {
-        const candles = await fetchCandles(first.symbol, first.tf, BT_CANDLES[first.tf]);
+        const candles = await fetchCandles(first.symbol, first.tf, BT_CANDLES[first.tf], undefined, true);
         for (const q of group) {
           const { strategyId } = parseScenario(q.id);
           if (!this.state.strategies[strategyId]) continue;

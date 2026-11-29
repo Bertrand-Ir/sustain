@@ -131,6 +131,7 @@ runs in small slices so live trading is never held up.
   limit entries, and a stop and target on every trade. Maker fees apply to entries and targets; taker fees plus slippage apply to stops. If a bar hits both the stop and the target, it counts as a loss.
 - **Automatic backtests:** every market of every strategy is backtested in the background (≈ 35 days of 5m, 83 days of 15m, 250 days of 1h, 500 days of 4h, 4 years of 1d), refreshed daily and after any settings or fee change.
 - **Risk rules:** risk per trade is clamped to 0.5–2% and leverage to 1–3×. A daily loss limit pauses a market until 00:00 UTC.
+- **Binance limits:** live candles, fills, stops and targets all come over one websocket, which history limits don't touch. History downloads (needed when a market starts, plus backtests) are paced to at most 2 at a time, 250 ms apart. Markets that trade go first and backtests use only spare budget. On a 429 or 418 every download pauses until the time Binance gives, with no early retries. Markets that were starting wait, then replay the candles they missed, so paper trades are recorded late rather than lost. Rebuilding a market (new tuned settings, or every ~3,000 candles to keep memory bounded) reuses the candles it already has.
 - **State** is saved in three parts (account state, trades, backtests) to `data/` locally or to Upstash. After a restart, every market replays any candles it missed through the broker before going live again.
 
 ## Going live

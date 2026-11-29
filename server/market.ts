@@ -13,14 +13,14 @@ const cache = new Map<string, { at: number; candles: Candle[] }>();
 const inflight = new Map<string, Promise<Candle[]>>();
 
 /** Fetch the most recent `count` CLOSED candles (paginates beyond 1000). Identical concurrent requests share one download. */
-export async function fetchCandles(symbol: string, tf: Timeframe, count: number, endTime?: number): Promise<Candle[]> {
+export async function fetchCandles(symbol: string, tf: Timeframe, count: number, endTime?: number, background = false): Promise<Candle[]> {
   const key = `${symbol}:${tf}:${count}:${endTime ?? 'now'}`;
   const hit = cache.get(key);
   const ttl = endTime ? 3_600_000 : Math.min(TF_MS[tf] / 3, 60_000);
   if (hit && Date.now() - hit.at < ttl) return hit.candles;
   const running = inflight.get(key);
   if (running) return running;
-  const p = download(symbol, tf, count, endTime, key).finally(() => inflight.delete(key));
+  const p = download(symbol, tf, count, endTime, key, background).finally(() => inflight.delete(key));
   inflight.set(key, p);
   return p;
 }
@@ -62,9 +62,11 @@ function pause(until: number, why: string) {
 
 let active = 0;
 let lastStart = 0;
+/** Trading (live markets, charts) goes first; backtests only use the budget nobody else needs. */
 const waiting: (() => void)[] = [];
-async function slot<T>(fn: () => Promise<T>): Promise<T> {
-  while (active >= 2) await new Promise<void>((r) => waiting.push(r));
+const waitingBackground: (() => void)[] = [];
+async function slot<T>(fn: () => Promise<T>, background = false): Promise<T> {
+  while (active >= 2 || (background && waiting.length)) await new Promise<void>((r) => (background ? waitingBackground : waiting).push(r));
   active++;
   try {
     const gap = lastStart + 250 - Date.now();
@@ -73,17 +75,17 @@ async function slot<T>(fn: () => Promise<T>): Promise<T> {
     return await fn();
   } finally {
     active--;
-    waiting.shift()?.();
+    (waiting.shift() ?? waitingBackground.shift())?.();
   }
 }
 
 /** GET candles politely: see the governor notes above. */
-async function getRows(url: string): Promise<Raw[]> {
+async function getRows(url: string, background = false): Promise<Raw[]> {
   for (let attempt = 0; ; attempt++) {
     if (Date.now() < pausedUntil) throw new RateLimitError(pausedUntil);
     let res: Response;
     try {
-      res = await slot(() => fetch(url, { signal: AbortSignal.timeout(20_000) }));
+      res = await slot(() => fetch(url, { signal: AbortSignal.timeout(20_000) }), background);
     } catch (e) {
       if (attempt >= 2) throw e; // network trouble: a couple of calm retries
       await new Promise((r) => setTimeout(r, 2000 * 2 ** attempt));
@@ -112,13 +114,13 @@ async function getRows(url: string): Promise<Raw[]> {
   }
 }
 
-async function download(symbol: string, tf: Timeframe, count: number, endTime: number | undefined, key: string): Promise<Candle[]> {
+async function download(symbol: string, tf: Timeframe, count: number, endTime: number | undefined, key: string, background: boolean): Promise<Candle[]> {
   const out: Candle[] = [];
   let end = endTime ?? Date.now();
   while (out.length < count) {
     const limit = Math.min(1000, count - out.length + 1);
     const url = `${REST}?symbol=${symbol}&interval=${tf}&limit=${limit}&endTime=${end}`;
-    const rows = (await getRows(url)).map(parse);
+    const rows = (await getRows(url, background)).map(parse);
     if (!rows.length) break;
     out.unshift(...rows.filter((r) => !out.length || r.t < out[0].t));
     end = rows[0].t - 1;
