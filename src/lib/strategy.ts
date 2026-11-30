@@ -36,13 +36,18 @@ export const EDGE_MIN_TRADES = EDGE_RULES.minTrades;
 export type Judgement = { key: 'none' | 'few' | 'edge' | 'inconsistent' | 'marginal' | 'negative'; label: string; tone: '' | 'info' | 'up' | 'warn' | 'down' };
 
 /** What a backtest (or a live record) says about one market, in words anyone can read. Same rules the engine trades by. */
-export function judge(m: (Pick<MetricsLite, 'trades' | 'expectancyR' | 'profitFactor'> & Partial<Pick<BacktestCell, 'test'>>) | null | undefined): Judgement {
+export function judge(m: (Pick<MetricsLite, 'trades' | 'expectancyR' | 'profitFactor'> & Partial<Pick<BacktestCell, 'test' | 'train'>>) | null | undefined): Judgement {
   if (!m) return { key: 'none', label: 'Not tested yet', tone: '' };
-  if (m.trades < EDGE_RULES.minTrades) return { key: 'few', label: m.trades ? `Only ${m.trades} trade${m.trades > 1 ? 's' : ''}` : 'No trades', tone: 'info' };
-  if (m.expectancyR > EDGE_RULES.minExpectancyR && m.profitFactor >= EDGE_RULES.minProfitFactor) {
-    if (m.test && !(m.test.trades >= EDGE_RULES.minTestTrades && m.test.expectancyR > 0)) return { key: 'inconsistent', label: 'Fails unseen data', tone: 'warn' };
-    return { key: 'edge', label: 'Edge', tone: 'up' };
+  // a backtest is judged on the unseen part, exactly as the engine decides what trades
+  if (m.test) {
+    if (qualifies(m)) return { key: 'edge', label: 'Edge', tone: 'up' };
+    if (m.test.trades < EDGE_RULES.minTestTrades) return { key: 'few', label: `Only ${m.test.trades} unseen trade${m.test.trades === 1 ? '' : 's'}`, tone: 'info' };
+    if (m.test.expectancyR > 0) return { key: m.expectancyR > 0 ? 'marginal' : 'inconsistent', label: 'Not proven', tone: 'warn' };
+    return { key: 'negative', label: m.expectancyR > 0 ? 'Fails unseen data' : 'Loses money', tone: 'down' };
   }
+  // a live record: same bar, on the trades it has
+  if (m.trades < EDGE_RULES.minTestTrades) return { key: 'few', label: m.trades ? `Only ${m.trades} trade${m.trades > 1 ? 's' : ''}` : 'No trades', tone: 'info' };
+  if (m.expectancyR > EDGE_RULES.minTestExpectancyR && m.profitFactor >= EDGE_RULES.minTestProfitFactor) return { key: 'edge', label: 'Edge', tone: 'up' };
   if (m.expectancyR > 0) return { key: 'marginal', label: 'Marginal', tone: 'warn' };
   return { key: 'negative', label: 'Loses money', tone: 'down' };
 }

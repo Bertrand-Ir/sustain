@@ -63,6 +63,7 @@ export const DEFAULT_RULES: GlobalRules = {
   maxRiskPct: 2,
   maxLeverage: 3,
   dailyLossLimitPct: 3,
+  maxCostPctOfRisk: 15,
   requireStops: true,
   isolatedMargin: true,
 };

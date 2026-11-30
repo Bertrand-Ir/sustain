@@ -29,7 +29,7 @@ export interface Meta {
   timeframes: Timeframe[];
   gridTimeframes: Timeframe[];
   backtestCandles: Record<Timeframe, number>;
-  edge: { minTrades: number; minExpectancyR: number };
+  edge: Record<string, number>;
 }
 
 export interface Analysis {

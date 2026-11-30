@@ -137,6 +137,10 @@ export function Settings() {
                 <span className="muted">Orders cannot be created without both. Same-bar stop + target counts as a loss.</span>
               </li>
               <li>
+                <b>Costs at most {a.rules.maxCostPctOfRisk}% of the risk</b>
+                <span className="muted">A setup whose stop is so tight that fees and slippage would eat more than this share of each win and loss is skipped, live and in backtests.</span>
+              </li>
+              <li>
                 <b>No FOMO entries</b>
                 <span className="muted">Entries are resting limit orders that fill only after every checklist item lines up on a closed candle.</span>
               </li>

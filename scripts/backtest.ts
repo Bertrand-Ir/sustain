@@ -21,6 +21,7 @@ for (const s of STRATEGIES) {
     takerFee: 0.0005,
     slippage: 0.0002,
     dailyLossLimitPct: 3,
+    maxCostPctOfRisk: Number(process.env.MAX_COST_PCT ?? 15),
     candles,
   });
   const m = r.metrics;

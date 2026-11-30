@@ -3,7 +3,7 @@ import type { AccountView, BacktestCell, BacktestResult, Candle, LogEvent, Metri
 import { GRID_TIMEFRAMES, SYMBOLS, TF_MS } from '../../shared/types.js';
 import { EDGE_RULES, qualifies } from '../../shared/edge.js';
 import { fetchCandles, MarketFeed, RateLimitError, restEvents, restStatus, type KlineUpdate } from '../market.js';
-import { deleteTrades, freshState, saveBacktests, saveCore, saveTrade, wipe, type PersistedScenario, type Persisted } from '../store.js';
+import { DEFAULT_RULES, deleteTrades, freshState, saveBacktests, saveCore, saveTrade, wipe, type PersistedScenario, type Persisted } from '../store.js';
 import { runBacktestAsync } from './backtest.js';
 import { tune } from './optimizer.js';
 import { PaperBroker, type BrokerEvent } from './broker.js';
@@ -16,17 +16,18 @@ const WARMUP = 1000;
 /** A market keeps its candles in memory; past this many it rebuilds from its own latest WARMUP (no download). */
 const REBASE_AT = 3000;
 /**
- * History used for the automatic backtest of each timeframe: ≈ 35 days of 5m, 83 days of 15m,
- * 250 days of 1h, 500 days of 4h and 4 years of 1d. Longer history = more trades = fewer flukes.
+ * History used for the automatic backtest of each timeframe: ≈ 4 months of 5m, 1 year of 15m,
+ * 3 years of 1h, 5 years of 4h, 8 years of 1d. Long histories give enough trades for the unseen
+ * 30% to mean something; they come from Binance's bulk files, so they cost no API budget.
  */
-export const BT_CANDLES: Record<Timeframe, number> = { '1m': 3000, '5m': 10_000, '15m': 8000, '1h': 6000, '4h': 3000, '1d': 1500 };
+export const BT_CANDLES: Record<Timeframe, number> = { '1m': 3000, '5m': 35_000, '15m': 35_000, '1h': 26_000, '4h': 11_000, '1d': 3000 };
 /** Bump when the backtest method changes so every stored result is redone. */
-const BT_VERSION = 3;
+const BT_VERSION = 4;
 /** Fixed settings are re-checked on fresh data daily; the full settings search is redone weekly. */
 const BT_MAX_AGE = 24 * 3_600_000;
 const TUNE_MAX_AGE = 7 * 24 * 3_600_000;
 /** Setting combinations tried per strategy per market. */
-export const TUNE_VARIANTS = Math.max(1, Math.min(200, Number(process.env.TUNE_VARIANTS ?? 32)));
+export const TUNE_VARIANTS = Math.max(1, Math.min(200, Number(process.env.TUNE_VARIANTS ?? 16)));
 export const EDGE = EDGE_RULES;
 
 const dayOf = (t: number) => Math.floor(t / 86_400_000);
@@ -143,7 +144,7 @@ class Runner {
       if (last) {
         this.lastPrice = last.c;
         if (catchUpFrom === null && this.accepting && !this.broker.position && !this.broker.pending) {
-          const s = this.strategy.activeSetup();
+          const s = this.strategy.confirmEntries ? null : this.strategy.activeSetup();
           if (s && s.expiresAt > Date.now() && this.broker.place(s)) this.engine.log(this, 'signal', `${this.label()}: ${s.side === 'long' ? 'long' : 'short'} limit armed at ${fmt(s.entry)} · SL ${fmt(s.sl)} · TP ${fmt(s.tp)}.`);
         }
         this.lastCandleAt = last.t;
@@ -175,6 +176,14 @@ class Runner {
   onKline(u: KlineUpdate) {
     if (this.stopped) return;
     const c = u.candle;
+    // a closed candle that doesn't follow the last one: the feed dropped and candles are missing.
+    // Fetch and replay them first, exactly as a backtest would, then carry on.
+    if (u.closed && !this.warming && this.lastCandleAt !== null && c.t - this.lastCandleAt > TF_MS[this.tf]) {
+      this.warming = true;
+      this.buffer = [c];
+      void this.fillGap();
+      return;
+    }
     if (this.warming) {
       // still loading history: keep the price current and remember closed candles for later
       this.lastPrice = c.c;
@@ -228,6 +237,7 @@ class Runner {
         if (!this.accepting) this.note('info', `Setup seen but not traded (${this.engine.isApproved(this.id) ? 'trading paused' : 'this market did not pass its backtest'}): ${st.side} @ ${fmt(st.entry)}.`, t);
         else if (this.broker.position) this.note('info', 'New setup skipped: already in a position.', t);
         else if (this.broker.place(st)) this.engine.log(this, 'signal', `${this.label()}: ${st.side === 'long' ? 'long' : 'short'} limit armed at ${fmt(st.entry)} · SL ${fmt(st.sl)} · TP ${fmt(st.tp)}. ${st.reason}.`, t);
+        else if (this.broker.rejection) this.note('info', `Setup skipped, ${this.broker.rejection}: ${st.side} @ ${fmt(st.entry)}.`, t);
       }
     }
   }
@@ -240,6 +250,34 @@ class Runner {
       else if (e.type === 'halted') this.engine.log(this, 'warn', `${this.label()}: daily loss limit reached. Paused until 00:00 UTC.`);
     }
     if (events.length) this.engine.persist(this);
+  }
+
+  /** Replay the candles a feed outage skipped, then the ones that arrived meanwhile. */
+  private async fillGap() {
+    const from = this.lastCandleAt!;
+    try {
+      const missing = Math.min(1000, Math.ceil((Date.now() - from) / TF_MS[this.tf]) + 2);
+      const got = await fetchCandles(this.symbol, this.tf, missing);
+      if (this.stopped) return;
+      let n = 0;
+      for (const k of [...got, ...this.buffer].sort((a, b) => a.t - b.t)) {
+        if (k.t <= this.lastCandleAt!) continue;
+        this.handleBroker(this.broker.process(k.t, k.o, k.h, k.l, k.c));
+        this.handleSignals(this.strategy.push(k), k);
+        this.lastCandleAt = k.t;
+        this.lastPrice = k.c;
+        n++;
+      }
+      this.buffer = [];
+      this.warming = false;
+      this.engine.persist(this);
+      this.note('info', `Live feed had a gap: replayed ${n} candle${n === 1 ? '' : 's'} so nothing was skipped.`);
+    } catch (e) {
+      const wait = e instanceof RateLimitError ? e.until - Date.now() + 2000 : 30_000;
+      this.note('warn', `Could not fill a feed gap yet (${(e as Error).message}). Retrying in ${Math.round(wait / 1000)}s.`);
+      setTimeout(() => !this.stopped && this.fillGap(), wait);
+    }
+    this.engine.dirty();
   }
 
   status(): { status: ScenarioStatus; text: string } {
@@ -291,7 +329,7 @@ export class Engine extends EventEmitter {
       for (const m of GRID) {
         const id = scenarioId(meta.id, m.symbol, m.tf);
         const cell = this.state.backtests[id];
-        if (cell && cell.paramsKey === this.paramsKey(meta.id) && qualifies(cell)) this.approved.add(id);
+        if (meta.liveOn ? meta.liveOn.timeframes.includes(m.tf) : cell && cell.paramsKey === this.paramsKey(meta.id) && qualifies(cell)) this.approved.add(id);
       }
     // traded markets first, so they are live again soonest after a restart
     const all = STRATEGIES.flatMap((meta) => GRID.map((m) => ({ meta, m, traded: this.approved.has(scenarioId(meta.id, m.symbol, m.tf)) })));
@@ -305,6 +343,7 @@ export class Engine extends EventEmitter {
   /** Make sure every registered strategy has an account and every market a paper sub-account. */
   private sync() {
     const a = this.state.account;
+    a.rules = { ...DEFAULT_RULES, ...a.rules };
     for (const meta of STRATEGIES) {
       let st = this.state.strategies[meta.id];
       if (!st) {
@@ -335,7 +374,7 @@ export class Engine extends EventEmitter {
   brokerOptions(strategyId: StrategyId) {
     const a = this.state.account;
     const p = this.params(strategyId);
-    return { makerFee: a.makerFee, takerFee: a.takerFee, slippage: a.slippage, riskPct: Number(p.riskPct), leverage: Number(p.leverage), dailyLossLimitPct: a.rules.dailyLossLimitPct };
+    return { makerFee: a.makerFee, takerFee: a.takerFee, slippage: a.slippage, riskPct: Number(p.riskPct), leverage: Number(p.leverage), dailyLossLimitPct: a.rules.dailyLossLimitPct, maxCostPctOfRisk: a.rules.maxCostPctOfRisk };
   }
 
   /** Start a market. With `from` (a running market being rebuilt) it reuses that market's candles and notes instead of downloading. */
@@ -374,8 +413,10 @@ export class Engine extends EventEmitter {
     const removed: Runner[] = [];
     for (const r of this.runnersOf(strategyId)) {
       const cell = this.state.backtests[r.id];
-      if (!cell || cell.paramsKey !== pk) continue;
-      const ok = qualifies(cell);
+      const pooled = getMeta(strategyId).liveOn;
+      if (!pooled && (!cell || cell.paramsKey !== pk)) continue;
+      // pooled strategies trade their timeframes on every coin; the rest must pass their own backtest
+      const ok = pooled ? pooled.timeframes.includes(r.tf) : qualifies(cell);
       if (ok && !this.approved.has(r.id)) {
         this.approved.add(r.id);
         added.push(r);
@@ -404,7 +445,8 @@ export class Engine extends EventEmitter {
     }
     for (const r of added) {
       const c = this.state.backtests[r.id];
-      if (!quiet)
+      if (!quiet && getMeta(strategyId).liveOn) this.log(r, 'signal', `${r.symbol.replace('USDT', '')} ${r.tf}: now trading live (pooled research result).`);
+      else if (!quiet && c)
         this.log(
           r,
           'signal',
@@ -693,11 +735,12 @@ export class Engine extends EventEmitter {
     this.dirty();
   }
 
-  updateAccount(patch: { makerFee?: number; takerFee?: number; dailyLossLimitPct?: number }) {
+  updateAccount(patch: { makerFee?: number; takerFee?: number; dailyLossLimitPct?: number; maxCostPctOfRisk?: number }) {
     const a = this.state.account;
     if (patch.makerFee !== undefined) a.makerFee = Math.max(0, Math.min(0.01, patch.makerFee));
     if (patch.takerFee !== undefined) a.takerFee = Math.max(0, Math.min(0.01, patch.takerFee));
     if (patch.dailyLossLimitPct !== undefined) a.rules.dailyLossLimitPct = Math.max(0, Math.min(20, patch.dailyLossLimitPct));
+    if (patch.maxCostPctOfRisk !== undefined) a.rules.maxCostPctOfRisk = Math.max(0, Math.min(100, patch.maxCostPctOfRisk));
     for (const r of this.runners.values()) r.broker.opts = this.brokerOptions(r.strategyId);
     saveCore(this.state);
     this.queueStaleBacktests();
@@ -722,7 +765,7 @@ export class Engine extends EventEmitter {
 
   private paramsKey(id: StrategyId) {
     const a = this.state.account;
-    return `v${BT_VERSION}|${JSON.stringify(this.params(id))}|${a.makerFee}|${a.takerFee}|${a.slippage}|${a.rules.dailyLossLimitPct}`;
+    return `v${BT_VERSION}|${JSON.stringify(this.params(id))}|${a.makerFee}|${a.takerFee}|${a.slippage}|${a.rules.dailyLossLimitPct}|${a.rules.maxCostPctOfRisk}`;
   }
 
   /**
@@ -790,9 +833,9 @@ export class Engine extends EventEmitter {
             candles,
             capital: 100,
             base: this.params(strategyId),
-            fees: { makerFee: a.makerFee, takerFee: a.takerFee, slippage: a.slippage, dailyLossLimitPct: a.rules.dailyLossLimitPct },
+            fees: { makerFee: a.makerFee, takerFee: a.takerFee, slippage: a.slippage, dailyLossLimitPct: a.rules.dailyLossLimitPct, maxCostPctOfRisk: a.rules.maxCostPctOfRisk },
             rules: a.rules,
-            variants: TUNE_VARIANTS,
+            variants: getMeta(strategyId).liveOn ? 1 : TUNE_VARIANTS, // pooled: no per-market search
             fixed: check ? prev.params : undefined,
           });
           this.state.backtests[q.id] = { ...cell, paramsKey: this.paramsKey(strategyId), ...(check ? { tunedAt: prev.tunedAt, variants: prev.variants } : {}) };
@@ -826,7 +869,7 @@ export class Engine extends EventEmitter {
 
   /** A custom backtest from the strategy page. */
   async backtest(input: { strategyId: StrategyId; symbol: string; timeframe: Timeframe; params?: ParamValues; candles: number; capital: number; endTime?: number }): Promise<BacktestResult> {
-    const n = Math.max(300, Math.min(20_000, Math.round(input.candles)));
+    const n = Math.max(300, Math.min(50_000, Math.round(input.candles)));
     const candles = await fetchCandles(input.symbol, input.timeframe, n, input.endTime, false, true);
     const a = this.state.account;
     const params = normalizeParams(input.strategyId, input.params, a.rules);
@@ -840,6 +883,7 @@ export class Engine extends EventEmitter {
       takerFee: a.takerFee,
       slippage: a.slippage,
       dailyLossLimitPct: a.rules.dailyLossLimitPct,
+      maxCostPctOfRisk: a.rules.maxCostPctOfRisk,
       candles,
     });
   }

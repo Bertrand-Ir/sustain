@@ -91,6 +91,12 @@ export interface Setup {
   expiresAt: number;
   reason: string;
   zone?: { top: number; bottom: number; t1: number };
+  /** Enter at the next candle's open (after a confirmation close) instead of a resting limit. */
+  market?: boolean;
+  /** Move the stop to the entry once the trade is this many R in profit (0 = never). */
+  beR?: number;
+  /** Trailing exit: the stop follows the best price at this distance (price units); no fixed target. */
+  trail?: number;
 }
 
 /* ---------- Strategy metadata & params ---------- */
@@ -118,6 +124,11 @@ export interface StrategyMeta {
   rules: string[];
   params: ParamSpec[];
   defaults: ParamValues;
+  /**
+   * Pooled strategy: trades every coin on these timeframes with its own (research-chosen) settings,
+   * instead of searching settings per market. For edges found across all coins together.
+   */
+  liveOn?: { timeframes: Timeframe[]; why: string };
 }
 
 /* ---------- Trading ---------- */
@@ -134,6 +145,12 @@ export interface Position {
   fees: number;
   reason: string;
   zone?: Setup['zone'];
+  beR?: number;
+  /** The stop has been moved to the entry. */
+  beDone?: boolean;
+  trail?: number;
+  /** Best price reached since entry (for the trailing stop). */
+  best?: number;
 }
 
 export type Emotion = 'calm' | 'confident' | 'anxious' | 'fomo' | 'greedy' | 'frustrated' | 'bored';
@@ -318,6 +335,8 @@ export interface GlobalRules {
   maxRiskPct: number;
   maxLeverage: number;
   dailyLossLimitPct: number; // per market; halts that market for the day
+  /** Skip a setup when its round-trip costs (fees + slippage) would exceed this % of the amount risked. */
+  maxCostPctOfRisk: number;
   requireStops: true;
   isolatedMargin: true;
 }

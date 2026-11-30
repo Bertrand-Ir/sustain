@@ -1,7 +1,9 @@
 import type { ChecklistItem, Overlays, Setup, StrategyMeta, ZoneBox } from '../../../shared/types.js';
 import { MarketStructure, type Swing } from '../structure.js';
 import { Strategy, type Signal } from './base.js';
-import { fmt, riskParams } from './common.js';
+import { fmt, management, riskParams } from './common.js';
+
+const mgmt = management();
 
 const risk = riskParams(3);
 
@@ -25,8 +27,9 @@ export const trendPullbackMeta: StrategyMeta = {
     { key: 'maxZoneAtr', label: 'Max zone height (ATR)', type: 'number', min: 0.5, max: 3, step: 0.1, hint: 'Refines wide zones to the extreme part.', group: 'logic' },
     { key: 'slBufferAtr', label: 'Stop buffer (ATR)', type: 'number', min: 0, max: 1, step: 0.05, group: 'logic' },
     { key: 'expiryBars', label: 'Zone expiry (bars)', type: 'number', min: 10, max: 300, step: 5, group: 'logic' },
+    ...mgmt.specs,
   ],
-  defaults: { ...risk.defaults, pivotLen: 5, minTrendBos: 2, requireSweep: true, maxZoneAtr: 1.5, slBufferAtr: 0.15, expiryBars: 80 },
+  defaults: { ...risk.defaults, ...mgmt.defaults, pivotLen: 5, minTrendBos: 2, requireSweep: true, maxZoneAtr: 1.5, slBufferAtr: 0.15, expiryBars: 80 },
 };
 
 interface Poi {
@@ -121,10 +124,7 @@ export class TrendPullback extends Strategy {
     }
     if (j < 0) return null;
     const o = this.candles[j];
-    const z =
-      dir === 'up'
-        ? this.clampZone(o.l, Math.max(o.o, o.c), atr, this.num('maxZoneAtr'), 'bottom')
-        : this.clampZone(Math.min(o.o, o.c), o.h, atr, this.num('maxZoneAtr'), 'top');
+    const z = dir === 'up' ? this.clampZone(o.l, Math.max(o.o, o.c), atr, this.num('maxZoneAtr'), 'bottom') : this.clampZone(Math.min(o.o, o.c), o.h, atr, this.num('maxZoneAtr'), 'top');
     // the impulse must not have already traded back through the zone
     const zone = this.addZone({
       t1: o.t,
@@ -175,5 +175,3 @@ export class TrendPullback extends Strategy {
     };
   }
 }
-
-

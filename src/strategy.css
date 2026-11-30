@@ -1259,3 +1259,74 @@ button.mcell:hover {
     top: calc(var(--topbar) + env(safe-area-inset-top) + 8px);
   }
 }
+
+/* ---------------- phone chart: one screen, coin picked from the title ---------------- */
+.coin-select {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px 4px 0;
+  border-radius: var(--r-sm);
+  cursor: pointer;
+}
+.coin-select svg {
+  color: var(--text-2);
+}
+.coin-select select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  opacity: 0;
+  font-size: 16px; /* no zoom-on-focus on iPhone */
+  cursor: pointer;
+}
+.coin-select:focus-within {
+  box-shadow: 0 0 0 2px var(--brand);
+}
+@media (max-width: 760px) {
+  .route-charts {
+    padding-bottom: 0;
+  }
+  .charts.charts-phone {
+    height: calc(100dvh - var(--topbar) - var(--tabbar) - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 2 * var(--gap));
+    min-height: 360px;
+  }
+  .charts-phone .chart-panel {
+    height: 100%;
+  }
+  .charts-phone .chart-head {
+    flex-wrap: nowrap;
+    gap: 8px;
+    padding: 6px 8px 6px 12px;
+  }
+  .charts-phone .chart-head > .row:last-child {
+    width: auto;
+    margin-left: auto !important;
+    overflow: visible;
+  }
+  .charts-phone .chart-head .seg button {
+    padding: 0 6px;
+    font-size: 12px;
+  }
+  .charts-phone .chart-head .num {
+    font-size: 13.5px !important;
+  }
+  .charts-phone .coin-select .symbol {
+    font-size: 14.5px;
+  }
+  .charts-phone .chart-head > .row:first-child {
+    gap: 6px !important;
+    min-width: 0;
+  }
+  .charts-phone .open-strip {
+    min-height: 0;
+    padding: 6px 8px;
+  }
+  .charts-phone .open-strip:has(> span.faint) {
+    display: none;
+  }
+  .charts-phone .open-name {
+    display: none;
+  }
+}

@@ -2,6 +2,7 @@ import type { ParamValues, StrategyId, StrategyMeta } from '../../../shared/type
 import type { Strategy } from './base.js';
 import { BreakoutRetest, breakoutRetestMeta } from './breakoutRetest.js';
 import { LiquiditySweep, liquiditySweepMeta } from './liquiditySweep.js';
+import { TrendBreakout, trendBreakoutMeta } from './trendBreakout.js';
 import { TrendPullback, trendPullbackMeta } from './trendPullback.js';
 
 /**
@@ -15,6 +16,7 @@ const REGISTRY: { meta: StrategyMeta; create: (params: ParamValues) => Strategy 
   { meta: trendPullbackMeta, create: (p) => new TrendPullback(p) },
   { meta: breakoutRetestMeta, create: (p) => new BreakoutRetest(p) },
   { meta: liquiditySweepMeta, create: (p) => new LiquiditySweep(p) },
+  { meta: trendBreakoutMeta, create: (p) => new TrendBreakout(p) },
 ];
 
 export const STRATEGIES: StrategyMeta[] = REGISTRY.map((r) => r.meta);

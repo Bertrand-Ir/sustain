@@ -1,7 +1,9 @@
 import type { ChecklistItem, Overlays, Setup, StrategyMeta, ZoneBox } from '../../../shared/types.js';
 import { MarketStructure } from '../structure.js';
 import { Strategy, type Signal } from './base.js';
-import { fmt, riskParams } from './common.js';
+import { fmt, management, riskParams } from './common.js';
+
+const mgmt = management();
 
 const risk = riskParams(2);
 
@@ -46,8 +48,9 @@ export const breakoutRetestMeta: StrategyMeta = {
     },
     { key: 'slBufferAtr', label: 'Stop buffer (ATR)', type: 'number', min: 0, max: 1, step: 0.05, group: 'logic' },
     { key: 'expiryBars', label: 'Retest window (bars)', type: 'number', min: 5, max: 200, step: 5, group: 'logic' },
+    ...mgmt.specs,
   ],
-  defaults: { ...risk.defaults, boxBars: 16, boxMaxAtr: 3.5, momentumAtr: 1.2, momentumBody: 0.6, trendFilter: 'ema200', entryLevel: 0.5, slMode: 'candle', slBufferAtr: 0.1, expiryBars: 30 },
+  defaults: { ...risk.defaults, ...mgmt.defaults, boxBars: 16, boxMaxAtr: 3.5, momentumAtr: 1.2, momentumBody: 0.6, trendFilter: 'ema200', entryLevel: 0.5, slMode: 'candle', slBufferAtr: 0.1, expiryBars: 30 },
 };
 
 interface Range {
@@ -123,14 +126,7 @@ export class BreakoutRetest extends Strategy {
         const atr = this.atr[i];
         const buf = this.num('slBufferAtr') * atr;
         const entry = b.dir === 'up' ? gapTop - lvl * (gapTop - gapBottom) : gapBottom + lvl * (gapTop - gapBottom);
-        const stop =
-          this.str('slMode') === 'imbalance'
-            ? b.dir === 'up'
-              ? gapBottom - buf
-              : gapTop + buf
-            : b.dir === 'up'
-              ? Math.min(mom.l, prev.l) - buf
-              : Math.max(mom.h, prev.h) + buf;
+        const stop = this.str('slMode') === 'imbalance' ? (b.dir === 'up' ? gapBottom - buf : gapTop + buf) : b.dir === 'up' ? Math.min(mom.l, prev.l) - buf : Math.max(mom.h, prev.h) + buf;
         const setup = this.buildSetup(b.dir === 'up' ? 'long' : 'short', entry, stop, this.num('rr'), i, this.num('expiryBars'), `Breakout ${b.dir === 'up' ? 'up' : 'down'} — retest of imbalance`, {
           top: gapTop,
           bottom: gapBottom,

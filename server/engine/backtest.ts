@@ -13,6 +13,7 @@ export interface BacktestInput {
   takerFee: number;
   slippage: number;
   dailyLossLimitPct: number;
+  maxCostPctOfRisk: number;
   candles: Candle[];
 }
 
@@ -30,6 +31,7 @@ function replay(input: BacktestInput) {
     riskPct: Number(input.params.riskPct),
     leverage: Number(input.params.leverage),
     dailyLossLimitPct: input.dailyLossLimitPct,
+    maxCostPctOfRisk: input.maxCostPctOfRisk,
   });
   const trades: Trade[] = [];
   let seq = 0;

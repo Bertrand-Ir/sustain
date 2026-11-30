@@ -186,6 +186,7 @@ function Tuning({ s, b }: { s: StrategyView; b: BacktestCell }) {
 
 function MarketDetail({ s, m }: { s: StrategyView; m: ScenarioView }) {
   const open = useStore((x) => x.openStrategy);
+  const pooled = useStrategyStyle(s.id).meta?.liveOn;
   const b = m.backtest;
   const btJudge = judge(b);
   const liveJudge = judge(m.live.trades ? m.live : null);
@@ -220,23 +221,29 @@ function MarketDetail({ s, m }: { s: StrategyView; m: ScenarioView }) {
           <div className="row between">
             <b>{m.approved ? 'Traded live' : 'Not traded live'}</b>
             <span className="faint" style={{ fontSize: 11.5 }}>
-              {m.approved ? 'passed every backtest check' : b ? 'needs every check to pass' : 'waiting for its backtest'}
+              {pooled ? `on all ${pooled.timeframes.join(', ')} markets` : m.approved ? 'passed every backtest check' : b ? 'needs every check to pass' : 'waiting for its backtest'}
             </span>
           </div>
-          <ul>
-            {edgeChecks(b).map((c) => (
-              <li key={c.key} className={c.pass ? 'pass' : ''}>
-                {c.pass ? <CircleCheck size={14} /> : <CircleDashed size={14} />}
-                <span className="grow">{c.label}</span>
-                <span className="num">
-                  <b>{c.value}</b> <span className="faint">{c.target}</span>
-                </span>
-              </li>
-            ))}
-          </ul>
+          {pooled ? (
+            <p className="faint" style={{ margin: 0, fontSize: 12, lineHeight: 1.5 }}>
+              {pooled.why}
+            </p>
+          ) : (
+            <ul>
+              {edgeChecks(b).map((c) => (
+                <li key={c.key} className={c.pass ? 'pass' : ''}>
+                  {c.pass ? <CircleCheck size={14} /> : <CircleDashed size={14} />}
+                  <span className="grow">{c.label}</span>
+                  <span className="num">
+                    <b>{c.value}</b> <span className="faint">{c.target}</span>
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
         </div>
 
-        {b && <Tuning s={s} b={b} />}
+        {b && !pooled && <Tuning s={s} b={b} />}
 
         <div className="vs-table">
           <div className="vs-row head">

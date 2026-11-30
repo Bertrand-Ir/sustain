@@ -133,6 +133,7 @@ export function HideButton({ id, className }: { id: string; className?: string }
 /** Top-bar menu: show or hide each section of the current page, or reset the page layout. */
 export function LayoutMenu() {
   const route = usePage();
+  const mobile = useIsMobile();
   const hidden = useLayout((s) => s.hidden);
   const setHidden = useLayout((s) => s.setHidden);
   const reset = useLayout((s) => s.reset);
@@ -153,7 +154,7 @@ export function LayoutMenu() {
   }, [open]);
   useEffect(() => setOpen(false), [route]);
 
-  if (!PANELS[route]) return null;
+  if (!PANELS[route] || (mobile && route === 'charts')) return null;
   return (
     <div className="layout-menu" ref={root}>
       <button className={`icon-btn ${open ? 'on' : ''}`} onClick={() => setOpen(!open)} aria-label="Page layout" aria-expanded={open} aria-haspopup="dialog" data-tip={open ? undefined : 'Layout'} data-tip-pos="bottom">

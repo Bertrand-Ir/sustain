@@ -87,29 +87,51 @@ Panels on the Live, Backtest and Journal tabs can be resized by dragging the gap
 
 ## Settings search and which markets trade live
 
-Every strategy × coin × timeframe (120 markets) gets its own settings search:
+Every strategy × coin × timeframe (120 markets) gets its own settings search, on long histories from
+Binance's bulk files: about 4 months of 5m, 1 year of 15m, 3 years of 1h, 5 years of 4h, 8 years of 1d.
 
 1. The history is split: the older 70% to search on, the newest 30% kept unseen.
-2. The strategy's own settings plus up to 31 other combinations of its logic settings and target
-   (`TUNE_VARIANTS`, default 32) are replayed on the older part. Half change one setting at a time,
-   half change everything at once. The best is picked by average R × √trades, so a steady edge beats
-   one lucky trade. Risk per trade and leverage are never searched: they don't change results in R.
-3. The winner is replayed over the whole history, and its result on the unseen 30% is recorded.
+2. The strategy's own settings plus up to 15 other combinations of its logic settings and target
+   (`TUNE_VARIANTS`, default 16) are replayed on the older part. The best (average R × √trades, at
+   least 25 trades) is kept. Risk per trade and leverage are never searched: they don't change R.
+3. The winner is replayed over the whole history and its result on the unseen 30% is recorded.
 
-A market trades live, with its tuned settings, only when the result passes every check:
-at least 15 trades, more than +0.10R per trade after fees, profit factor of at least 1.3, and
-**positive on the unseen data** with at least 5 trades there. That last check is what keeps the search
-honest: settings that only fit the past fail it. The rules live in `shared/edge.ts`.
+A market trades live, with its tuned settings, only when **the unseen data** shows the edge: at least
+20 trades there, more than +0.10R per trade after costs, profit factor of at least 1.2, and the older
+part agrees (more than +0.10R). Whole-history numbers are flattered by the choosing, so they are shown
+but never decide. The rules live in `shared/edge.ts`.
+
+**Costs rule:** a setup is skipped, live and in backtests, when its stop is so tight that fees and
+slippage (about 0.09% of the price per round trip) would take more than 15% of the amount risked.
+Without it, 5m/15m setups with 0.1–0.3% stops paid 0.2–0.6R per trade in costs, which is what turned
+"no edge" into steady losses in the first live trades.
 
 The strategy's money is spread evenly over the markets that pass. The chosen settings are re-checked on
 fresh data daily and the full search is redone weekly (and after any settings or fee change), so markets
 join or drop out on their own. The rest are still analysed but take no trades.
 
-The Markets tab has an **Unseen data** view that shows only the stretch the search never saw. That is the
-honest picture; the normal Backtest view flatters every market because the settings were chosen on it.
+The Markets tab has an **Unseen data** view showing only the stretch the search never saw.
 
-The first full search takes about 8 minutes on a laptop and roughly an hour on Render's free instance; it
-runs in small slices so live trading is never held up.
+## Strategy research (scripts/research.ts)
+
+`npx tsx scripts/research.ts research '{"base":{},"idea":{"trendGate":"ema"}}' [strategies] [timeframes]` runs
+each variant on all 8 coins and reports the pooled result (trades, average R, t-value, profit factor,
+markets positive, split by timeframe and by long/short). The newest 25% of every history is a holdout:
+run `holdout` once, only after the research is finished.
+
+Findings (Nov 2026, after costs):
+
+- Trend Pullback, Breakout Retest and Liquidity Sweep Reversal have no measurable edge: about 0R per
+  trade over ~5,000 research trades. Trend gate, confirmation entries, minimum stops, break-even,
+  targets, trailing exits and volatility filters all stay within noise. They keep trading only markets
+  that pass the strict unseen-data rule.
+- **Trend Breakout** (100-bar channel breakout, 2-ATR initial stop, 6-ATR trailing stop) was positive
+  across coins in research (+0.22R/trade, t≈3.7). In the holdout only 4h held up (+0.32R over 144 trades),
+  so it trades all eight 4h markets as a pooled strategy (`liveOn` in its meta). That's a candidate for
+  live confirmation, not a proven edge.
+
+Shared trade-management settings for every strategy (in each strategy's settings): trend gate,
+volatility gate, entry style (limit or rejection close), minimum stop, break-even, trailing exit.
 
 ## Adding a strategy
 

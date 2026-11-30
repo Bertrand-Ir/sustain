@@ -1,7 +1,9 @@
 import type { ChecklistItem, LevelLine, Overlays, Setup, StrategyMeta, ZoneBox } from '../../../shared/types.js';
 import { MarketStructure, type Swing } from '../structure.js';
 import { Strategy, type Signal } from './base.js';
-import { fmt, riskParams } from './common.js';
+import { fmt, management, riskParams } from './common.js';
+
+const mgmt = management();
 
 const risk = riskParams(3);
 
@@ -26,8 +28,9 @@ export const liquiditySweepMeta: StrategyMeta = {
     { key: 'maxZoneAtr', label: 'Max zone height (ATR)', type: 'number', min: 0.5, max: 3, step: 0.1, group: 'logic' },
     { key: 'slBufferAtr', label: 'Stop buffer (ATR)', type: 'number', min: 0, max: 1, step: 0.05, group: 'logic' },
     { key: 'expiryBars', label: 'Mitigation window (bars)', type: 'number', min: 5, max: 200, step: 5, group: 'logic' },
+    ...mgmt.specs,
   ],
-  defaults: { ...risk.defaults, pivotLen: 3, eqTolAtr: 0.15, shiftBars: 20, requireCounterTrend: false, maxZoneAtr: 1.2, slBufferAtr: 0.1, expiryBars: 40 },
+  defaults: { ...risk.defaults, ...mgmt.defaults, pivotLen: 3, eqTolAtr: 0.15, shiftBars: 20, requireCounterTrend: false, maxZoneAtr: 1.2, slBufferAtr: 0.1, expiryBars: 40 },
 };
 
 interface Pool {
@@ -122,10 +125,7 @@ export class LiquiditySweep extends Strategy {
           this.levelsShift.push({ id: this.id('mss'), t1: this.candles[k.index].t, t2: c.t, price: k.shiftLevel, kind: 'choch', dir: k.dir, label: 'MSS' });
           if (this.levelsShift.length > 30) this.levelsShift.shift();
           const sc = this.candles[k.index];
-          const z =
-            k.dir === 'up'
-              ? this.clampZone(k.extreme, Math.max(sc.o, sc.c), atr, this.num('maxZoneAtr'), 'bottom')
-              : this.clampZone(Math.min(sc.o, sc.c), k.extreme, atr, this.num('maxZoneAtr'), 'top');
+          const z = k.dir === 'up' ? this.clampZone(k.extreme, Math.max(sc.o, sc.c), atr, this.num('maxZoneAtr'), 'bottom') : this.clampZone(Math.min(sc.o, sc.c), k.extreme, atr, this.num('maxZoneAtr'), 'top');
           const zone = this.addZone({ t1: sc.t, t2: null, top: z.top, bottom: z.bottom, kind: k.dir === 'up' ? 'demand' : 'supply', state: 'armed', label: 'Sweep zone' });
           const buf = this.num('slBufferAtr') * atr;
           const setup =
@@ -157,9 +157,9 @@ export class LiquiditySweep extends Strategy {
       for (const p of this.pools) {
         if (p.swing.index >= i) continue;
         if (p.swing.kind === 'low' && c.l < p.swing.price && c.c > p.swing.price) {
-          if (!best || dir !== 'up' || p.swing.price < best.swing.price) (best = p), (dir = 'up');
+          if (!best || dir !== 'up' || p.swing.price < best.swing.price) ((best = p), (dir = 'up'));
         } else if (p.swing.kind === 'high' && c.h > p.swing.price && c.c < p.swing.price && !(best && dir === 'up')) {
-          if (!best || p.swing.price > best.swing.price) (best = p), (dir = 'down');
+          if (!best || p.swing.price > best.swing.price) ((best = p), (dir = 'down'));
         }
       }
       // pools that were closed through are spent

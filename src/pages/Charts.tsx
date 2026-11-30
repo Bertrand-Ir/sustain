@@ -1,4 +1,5 @@
-import { useMemo, useState } from 'react';
+import { ChevronDown } from 'lucide-react';
+import { useMemo, useState, type ReactNode } from 'react';
 import type { ScenarioView, StrategyView, Timeframe } from '../../shared/types';
 import { CandleChart, type BookEntry } from '../components/chart/CandleChart';
 import { AllHidden, HideButton, Pane, Split } from '../components/Layout';
@@ -7,6 +8,7 @@ import { base, price, signedMoney, signedR, tone } from '../lib/format';
 import { useVisible } from '../lib/layout';
 import { useStore } from '../lib/store';
 import { styleOf } from '../lib/strategy';
+import { useIsMobile } from '../lib/useMedia';
 import { useTrades } from '../lib/useTrades';
 
 /** One strategy's open position or order on one market. */
@@ -30,6 +32,41 @@ function useOpenByMarket() {
   }, [strategies]);
 }
 
+/** Choose a coin, jumping to the timeframe its trades are on unless the current one has some. */
+function pickCoin(sym: string, selected: { symbol: string; tf: Timeframe }, timeframes: Timeframe[], open: Map<string, Open[]>) {
+  const items = timeframes.flatMap((tf) => open.get(`${sym}:${tf}`) ?? []);
+  const onCurrent = items.some((x) => x.sc.timeframe === selected.tf);
+  const target = items.find((x) => x.sc.position) ?? items[0];
+  return { symbol: sym, tf: !onCurrent && target ? target.sc.timeframe : selected.tf };
+}
+
+/** Phones: the coin is chosen from the chart's title, so the chart can fill the screen. */
+function CoinSelect({ symbols, timeframes, selected, open, onSelect }: { symbols: string[]; timeframes: Timeframe[]; selected: { symbol: string; tf: Timeframe }; open: Map<string, Open[]>; onSelect: (m: { symbol: string; tf: Timeframe }) => void }) {
+  const label = (sym: string) => {
+    const items = timeframes.flatMap((tf) => open.get(`${sym}:${tf}`) ?? []);
+    const pos = items.filter((x) => x.sc.position);
+    if (!items.length) return `${base(sym)} / USDT`;
+    const tfs = [...new Set(items.map((x) => x.sc.timeframe))].join(', ');
+    return `${base(sym)} / USDT · ${pos.length ? `${pos.length} open` : `${items.length} order${items.length > 1 ? 's' : ''}`} (${tfs})`;
+  };
+  return (
+    <label className="coin-select">
+      <span className="symbol">
+        {base(selected.symbol)}
+        <span className="faint">/USDT</span>
+      </span>
+      <ChevronDown size={16} />
+      <select value={selected.symbol} onChange={(e) => onSelect(pickCoin(e.target.value, selected, timeframes, open))} aria-label="Coin">
+        {symbols.map((s) => (
+          <option key={s} value={s}>
+            {label(s)}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
 export function Charts() {
   const meta = useStore((s) => s.meta);
   const snap = useStore((s) => s.snap);
@@ -38,10 +75,25 @@ export function Charts() {
   const showChart = useVisible('chart');
   const showList = useVisible('markets');
   const open = useOpenByMarket();
+  const mobile = useIsMobile();
 
   if (!meta || !snap) return <div className="skeleton" style={{ height: '100%' }} />;
   const tfs = meta.gridTimeframes;
   const market = { symbol: meta.symbols.includes(m.symbol) ? m.symbol : meta.symbols[0], tf: tfs.includes(m.tf) ? m.tf : tfs[0] };
+
+  if (mobile)
+    return (
+      <div className="charts charts-phone">
+        <ChartPanel
+          symbol={market.symbol}
+          tf={market.tf}
+          timeframes={tfs}
+          open={open.get(`${market.symbol}:${market.tf}`) ?? []}
+          onTf={(tf) => setMarket({ ...market, tf })}
+          title={<CoinSelect symbols={meta.symbols} timeframes={tfs} selected={market} open={open} onSelect={setMarket} />}
+        />
+      </div>
+    );
 
   return (
     <div className="charts">
@@ -65,7 +117,7 @@ export function Charts() {
   );
 }
 
-function ChartPanel({ symbol, tf, timeframes, open, onTf }: { symbol: string; tf: Timeframe; timeframes: Timeframe[]; open: Open[]; onTf: (tf: Timeframe) => void }) {
+function ChartPanel({ symbol, tf, timeframes, open, onTf, title }: { symbol: string; tf: Timeframe; timeframes: Timeframe[]; open: Open[]; onTf: (tf: Timeframe) => void; title?: ReactNode }) {
   const metas = useStore((s) => s.meta?.strategies);
   const openStrategy = useStore((s) => s.openStrategy);
   const { trades } = useTrades();
@@ -82,10 +134,12 @@ function ChartPanel({ symbol, tf, timeframes, open, onTf }: { symbol: string; tf
     <section className="panel chart-panel charts-chart">
       <div className="chart-head">
         <div className="row" style={{ gap: 10 }}>
-          <span className="symbol">
-            {base(symbol)}
-            <span className="faint">/USDT</span>
-          </span>
+          {title ?? (
+            <span className="symbol">
+              {base(symbol)}
+              <span className="faint">/USDT</span>
+            </span>
+          )}
           <span className="num" style={{ fontSize: 15, fontWeight: 600 }}>
             {price(lastPrice)}
           </span>
@@ -103,7 +157,7 @@ function ChartPanel({ symbol, tf, timeframes, open, onTf }: { symbol: string; tf
               label="Show closed trades"
             />
           </label>
-          <HideButton id="chart" />
+          {!title && <HideButton id="chart" />}
         </div>
       </div>
 
@@ -129,7 +183,7 @@ function ChartPanel({ symbol, tf, timeframes, open, onTf }: { symbol: string; tf
             );
           })
         ) : (
-          <span className="faint">No open trades or orders here. Coins with trades show them, with their timeframe, in the coin list.</span>
+          <span className="faint">{title ? 'No open trades or orders here. The coin menu shows which coins have some.' : 'No open trades or orders here. Coins with trades show them, with their timeframe, in the coin list.'}</span>
         )}
       </div>
 
@@ -151,12 +205,7 @@ function CoinList({ symbols, timeframes, selected, open, onSelect }: { symbols: 
   const positions = [...open.values()].flat().filter((x) => x.sc.position).length;
 
   // picking a coin jumps to the timeframe its trades are on, unless the current one has some
-  const pick = (sym: string) => {
-    const items = itemsOf(sym);
-    const onCurrent = items.some((x) => x.sc.timeframe === selected.tf);
-    const target = items.find((x) => x.sc.position) ?? items[0];
-    onSelect({ symbol: sym, tf: !onCurrent && target ? target.sc.timeframe : selected.tf });
-  };
+  const pick = (sym: string) => onSelect(pickCoin(sym, selected, timeframes, open));
 
   return (
     <aside className="panel market-list">

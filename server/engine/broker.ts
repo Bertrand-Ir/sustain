@@ -7,6 +7,8 @@ export interface BrokerOptions {
   riskPct: number;
   leverage: number;
   dailyLossLimitPct: number;
+  /** Setups whose round-trip costs exceed this % of the risk are refused (0 = off). */
+  maxCostPctOfRisk: number;
 }
 
 export type BrokerEvent =
@@ -54,8 +56,25 @@ export class PaperBroker {
     this.dayStartBalance = b;
   }
 
+  /** Why the last place() refused a setup, if it did. */
+  rejection: string | null = null;
+
+  /** Round-trip cost (maker entry + taker stop + slippage) as a share of the distance to the stop. */
+  costShare(s: Pick<Setup, 'entry' | 'sl' | 'market'>) {
+    const risk = Math.abs(s.entry - s.sl);
+    const entryCost = s.market ? this.opts.takerFee + this.opts.slippage : this.opts.makerFee;
+    return risk > 0 ? ((entryCost + this.opts.takerFee + this.opts.slippage) * s.entry) / risk : Infinity;
+  }
+
   place(setup: Setup): boolean {
+    this.rejection = null;
     if (this.position || this.halted) return false;
+    const share = this.costShare(setup);
+    if (this.opts.maxCostPctOfRisk > 0 && share * 100 > this.opts.maxCostPctOfRisk) {
+      // a stop this tight can't pay its own fees: fees would eat this share of every loss and win
+      this.rejection = `stop too tight: costs would take ${(share * 100).toFixed(0)}% of the risk (limit ${this.opts.maxCostPctOfRisk}%)`;
+      return false;
+    }
     this.pending = setup;
     return true;
   }
@@ -86,10 +105,11 @@ export class PaperBroker {
     let filledNow = false;
     const s = this.pending;
     if (s && !this.position && t >= s.createdAt) {
-      const hit = s.side === 'long' ? low <= s.entry : high >= s.entry;
+      // a confirmed entry fills at the open (taker, plus slippage); a limit fills when touched
+      const hit = s.market || (s.side === 'long' ? low <= s.entry : high >= s.entry);
       if (hit) {
         // limit order: gap through the level fills at the (better) open
-        const price = s.side === 'long' ? Math.min(s.entry, open) : Math.max(s.entry, open);
+        const price = s.market ? open * (s.side === 'long' ? 1 + this.opts.slippage : 1 - this.opts.slippage) : s.side === 'long' ? Math.min(s.entry, open) : Math.max(s.entry, open);
         const pos = this.open(s, price, t);
         if (pos) {
           ev.push({ type: 'filled', position: pos });
@@ -112,6 +132,18 @@ export class PaperBroker {
       } else if (tpHit) {
         const px = filledNow ? p.tp : long ? Math.max(p.tp, open) : Math.min(p.tp, open);
         ev.push(this.close(px, t, 'tp'));
+      } else if (p.trail && !filledNow) {
+        // trailing stop: follows the best price; only ever tightens
+        p.best = long ? Math.max(p.best ?? p.entry, high) : Math.min(p.best ?? p.entry, low);
+        const next = long ? p.best - p.trail : p.best + p.trail;
+        if (long ? next > p.sl : next < p.sl) p.sl = next;
+      } else if (p.beR && !p.beDone && !filledNow) {
+        // in profit by beR × the original risk: from now on the stop sits at the entry
+        const risk = p.riskAmount / p.qty;
+        if (long ? high >= p.entry + p.beR * risk : low <= p.entry - p.beR * risk) {
+          p.sl = p.entry;
+          p.beDone = true;
+        }
       }
     }
 
@@ -136,7 +168,7 @@ export class PaperBroker {
     let qty = riskAmount / dist;
     const maxQty = (this.balance * this.opts.leverage) / price;
     qty = Math.min(qty, maxQty);
-    const fee = qty * price * this.opts.makerFee;
+    const fee = qty * price * (s.market ? this.opts.takerFee : this.opts.makerFee);
     this.position = {
       side: s.side,
       entry: price,
@@ -149,6 +181,8 @@ export class PaperBroker {
       fees: fee,
       reason: s.reason,
       zone: s.zone,
+      beR: s.beR,
+      trail: s.trail,
     };
     return this.position;
   }

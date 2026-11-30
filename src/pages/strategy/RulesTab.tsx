@@ -13,6 +13,7 @@ export function RulesTab({ s }: { s: StrategyView }) {
   const meta = style.meta!;
   const gridTfs = useStore((x) => x.meta?.gridTimeframes ?? []);
   const symbols = useStore((x) => x.meta?.symbols ?? []);
+  const maxCost = useStore((x) => x.snap?.account.rules.maxCostPctOfRisk ?? 15);
   const [params, setParams] = useState<ParamValues>(s.params);
   const [confirm, setConfirm] = useState<'save' | 'reset' | null>(null);
   const key = JSON.stringify(s.params);
@@ -45,6 +46,10 @@ export function RulesTab({ s }: { s: StrategyView }) {
               <li>
                 <b>A stop loss and a take profit on every trade</b>
                 <span className="muted">Entries are limit orders placed only after every rule lines up on a closed candle. No chasing.</span>
+              </li>
+              <li>
+                <b>Fees can't eat the edge</b>
+                <span className="muted">A setup is skipped when its stop is so tight that fees and slippage would take more than {maxCost}% of the risk.</span>
               </li>
               <li>
                 <b>Same code live and in backtests</b>

@@ -14,7 +14,7 @@ import { getMeta, normalizeParams } from './strategies/index.js';
  *    is real or just fitted to the past; shared/edge.ts decides whether it trades live.
  */
 export const TRAIN_SHARE = 0.7;
-const MIN_TRAIN_TRADES = 8;
+const MIN_TRAIN_TRADES = 25;
 
 type Common = Omit<BacktestInput, 'params' | 'candles'>;
 
@@ -25,7 +25,7 @@ export interface TuneJob {
   candles: Candle[];
   capital: number;
   base: ParamValues; // the strategy's own settings (risk settings are always kept)
-  fees: Pick<BacktestInput, 'makerFee' | 'takerFee' | 'slippage' | 'dailyLossLimitPct'>;
+  fees: Pick<BacktestInput, 'makerFee' | 'takerFee' | 'slippage' | 'dailyLossLimitPct' | 'maxCostPctOfRisk'>;
   rules: { minRiskPct: number; maxRiskPct: number; maxLeverage: number };
   variants: number;
   /** Re-check fixed settings instead of searching (daily refresh). */
