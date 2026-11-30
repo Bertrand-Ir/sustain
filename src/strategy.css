@@ -1262,27 +1262,57 @@ button.mcell:hover {
 
 /* ---------------- phone chart: one screen, coin picked from the title ---------------- */
 .coin-select {
-  position: relative;
+  position: static;
+}
+.coin-select-btn {
   display: inline-flex;
   align-items: center;
   gap: 4px;
   padding: 4px 8px 4px 0;
   border-radius: var(--r-sm);
-  cursor: pointer;
+  color: var(--text);
 }
-.coin-select svg {
+.coin-select-btn svg {
   color: var(--text-2);
 }
-.coin-select select {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  opacity: 0;
-  font-size: 16px; /* no zoom-on-focus on iPhone */
-  cursor: pointer;
+.coin-select-btn .dot {
+  width: 6px;
+  height: 6px;
+  margin-left: 2px;
 }
-.coin-select:focus-within {
+.coin-select-btn:focus-visible {
   box-shadow: 0 0 0 2px var(--brand);
+}
+/* the menu opens under the chart header, over the chart, full width of the panel */
+.charts-chart {
+  position: relative;
+}
+.coin-menu {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  top: 52px;
+  z-index: 20;
+  max-height: calc(100% - 64px);
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  box-shadow: var(--shadow-pop);
+  animation: rise 0.14s var(--ease);
+  overflow: hidden;
+}
+.coin-menu-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12.5px;
+}
+.coin-menu .coins {
+  overflow-y: auto;
 }
 @media (max-width: 760px) {
   .route-charts {

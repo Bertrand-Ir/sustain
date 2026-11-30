@@ -124,6 +124,12 @@ export function CandleChart(props: CandleChartProps) {
     let cancelled = false;
     setLoading(true);
     setError(null);
+    // a new coin or timeframe starts from an empty chart: live candles of the new market must
+    // never be drawn onto the previous market's history while the new history loads
+    data.current = [];
+    s.setData([]);
+    volume.current?.setData([]);
+    setLegend(null);
     const tfMs = TF_MS[tf];
     const apply = (cs: Candle[]) => {
       data.current = cs;
