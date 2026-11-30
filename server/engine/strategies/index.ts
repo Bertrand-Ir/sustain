@@ -12,11 +12,17 @@ import { TrendPullback, trendPullbackMeta } from './trendPullback.js';
  * On the next start it appears in the app with its own $100, trades every coin × timeframe on
  * paper, and is backtested on all of them automatically.
  */
-const REGISTRY: { meta: StrategyMeta; create: (params: ParamValues) => Strategy }[] = [
+const REGISTRY: { meta: StrategyMeta; create: (params: ParamValues) => Strategy }[] = [{ meta: trendBreakoutMeta, create: (p) => new TrendBreakout(p) }];
+
+/**
+ * Retired after the walk-forward test of Nov 2026 (scripts/walkforward.ts): no way of selecting
+ * them by coin, timeframe or settings made money on months the selection hadn't seen. Their code
+ * stays for reference; add them back to REGISTRY to run them again.
+ */
+export const RETIRED: { meta: StrategyMeta; create: (params: ParamValues) => Strategy }[] = [
   { meta: trendPullbackMeta, create: (p) => new TrendPullback(p) },
   { meta: breakoutRetestMeta, create: (p) => new BreakoutRetest(p) },
   { meta: liquiditySweepMeta, create: (p) => new LiquiditySweep(p) },
-  { meta: trendBreakoutMeta, create: (p) => new TrendBreakout(p) },
 ];
 
 export const STRATEGIES: StrategyMeta[] = REGISTRY.map((r) => r.meta);
@@ -24,7 +30,7 @@ export const STRATEGIES: StrategyMeta[] = REGISTRY.map((r) => r.meta);
 export const isStrategy = (id: unknown): id is StrategyId => REGISTRY.some((r) => r.meta.id === id);
 
 export function getMeta(id: StrategyId): StrategyMeta {
-  const r = REGISTRY.find((x) => x.meta.id === id);
+  const r = REGISTRY.find((x) => x.meta.id === id) ?? RETIRED.find((x) => x.meta.id === id);
   if (!r) throw new Error(`Unknown strategy ${id}`);
   return r.meta;
 }
@@ -53,7 +59,7 @@ export function normalizeParams(id: StrategyId, input: ParamValues | undefined, 
 }
 
 export function createStrategy(id: StrategyId, params: ParamValues): Strategy {
-  const r = REGISTRY.find((x) => x.meta.id === id);
+  const r = REGISTRY.find((x) => x.meta.id === id) ?? RETIRED.find((x) => x.meta.id === id);
   if (!r) throw new Error(`Unknown strategy ${id}`);
   return r.create(params);
 }

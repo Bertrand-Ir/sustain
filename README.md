@@ -112,26 +112,27 @@ join or drop out on their own. The rest are still analysed but take no trades.
 
 The Markets tab has an **Unseen data** view showing only the stretch the search never saw.
 
-## Strategy research (scripts/research.ts)
+## Strategy research
 
-`npx tsx scripts/research.ts research '{"base":{},"idea":{"trendGate":"ema"}}' [strategies] [timeframes]` runs
-each variant on all 8 coins and reports the pooled result (trades, average R, t-value, profit factor,
-markets positive, split by timeframe and by long/short). The newest 25% of every history is a holdout:
-run `holdout` once, only after the research is finished.
+- `scripts/research.ts`: compares variants pooled over all 8 coins, with the newest 25% held out.
+- `scripts/walkforward.ts`: tests a **selection rule** ("pick what worked over the last N months") by
+  trading its picks on the following month, month after month, then stitching those months together.
 
-Findings (Nov 2026, after costs):
+Decision of Dec 2026 (all results after fees and slippage, in R per trade):
 
-- Trend Pullback, Breakout Retest and Liquidity Sweep Reversal have no measurable edge: about 0R per
-  trade over ~5,000 research trades. Trend gate, confirmation entries, minimum stops, break-even,
-  targets, trailing exits and volatility filters all stay within noise. They keep trading only markets
-  that pass the strict unseen-data rule.
-- **Trend Breakout** (100-bar channel breakout, 2-ATR initial stop, 6-ATR trailing stop) was positive
-  across coins in research (+0.22R/trade, t≈3.7). In the holdout only 4h held up (+0.32R over 144 trades),
-  so it trades all eight 4h markets as a pooled strategy (`liveOn` in its meta). That's a candidate for
-  live confirmation, not a proven edge.
+| Selection rule, judged on months it hadn't seen | Avg R | Note |
+|---|---|---|
+| Pick the best strategy/coin/timeframe from the last 6–12 months | −0.01 to +0.02 | Picking past winners doesn't work |
+| Best 3-strategy mix, re-picked monthly | +0.10 (t≈1.8) | Carried by Trend Breakout |
+| **Trend Breakout, 4h, all 8 coins, fixed settings** | **+0.23 (t≈2.5)** | Positive every year 2021–2026, 718 trades |
 
-Shared trade-management settings for every strategy (in each strategy's settings): trend gate,
-volatility gate, entry style (limit or rejection close), minimum stop, break-even, trailing exit.
+Every nearby setting (channel 60–150 bars, trail 4–8 ATR, initial stop 1.5–3 ATR) is also positive.
+So Sustain now runs **Trend Breakout on 4h only**. Trend Pullback, Breakout Retest and Liquidity Sweep
+Reversal are retired (their code stays, listed as `RETIRED` in `server/engine/strategies/index.ts`).
+
+What to expect: about 1 win in 4. A few big trends (+10R to +18R) pay for many small losses, and
+the worst stretch in the test was −46.6R across all coins (about −6% of the strategy's money at 1%
+risk per trade). Leverage doesn't change results in R. Risk per trade (0.5–2%) scales gains and drawdowns alike.
 
 ## Adding a strategy
 

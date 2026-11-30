@@ -24,12 +24,12 @@ export const trendBreakoutMeta: StrategyMeta = {
     ...mgmt.specs,
   ],
   defaults: { ...risk.defaults, ...mgmt.defaults, lookback: 100, stopAtr: 2 },
-  // research (scripts/research.ts, Nov 2026): 100-bar channel, 6-ATR trail, pooled over 8 coins.
-  // Older 75%: +0.22R/trade over 1,825 trades (1h+4h+1d). Newest 25%: 4h +0.32R over 144 trades,
-  // while 1h (−0.25R) and 1d failed. Traded on 4h only, as a candidate for live confirmation.
+  // Walk-forward test (scripts/walkforward.ts, Nov 2026): run unchanged on 4h, all 8 coins,
+  // 2021–2026: +0.23R per trade over 718 trades (t≈2.5), positive every year; every neighbouring
+  // setting (channel 60–150, trail 4–8 ATR) positive too. The other strategies were retired.
   liveOn: {
     timeframes: ['4h'],
-    why: 'Research across all 8 coins: 4h was positive both on the older 75% of history and on the newest 25% held back for a final check (+0.32R over 144 trades). Not yet proven: live paper trading is the confirmation.',
+    why: 'Walk-forward test over 2021–2026 on all 8 coins: +0.23R per trade over 718 trades, positive in every year, and positive for every nearby setting. It wins about 1 trade in 4; a few big trends pay for many small losses.',
   },
 };
 

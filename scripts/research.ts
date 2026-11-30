@@ -13,7 +13,7 @@ import type { ParamValues, StrategyId, Timeframe, Trade } from '../shared/types.
 import { SYMBOLS, TF_MS } from '../shared/types.js';
 import { runBacktest } from '../server/engine/backtest.js';
 import { bulkRange } from '../server/bulk.js';
-import { normalizeParams, STRATEGIES } from '../server/engine/strategies/index.js';
+import { getMeta, normalizeParams, STRATEGIES } from '../server/engine/strategies/index.js';
 import { DEFAULT_RULES } from '../server/store.js';
 
 const [phase = 'research', variantsJson = '{"base":{}}', strategyArg, tfArg] = process.argv.slice(2);
@@ -40,7 +40,7 @@ console.log(
 
 const f = (n: number) => (n >= 0 ? '+' : '') + n.toFixed(3);
 for (const id of strategies) {
-  console.log(`== ${STRATEGIES.find((s) => s.id === id)!.name}`);
+  console.log(`== ${getMeta(id).name}`);
   for (const [name, over] of Object.entries(variants)) {
     const params = normalizeParams(id as StrategyId, { ...over }, DEFAULT_RULES);
     const all: Trade[] = [];
