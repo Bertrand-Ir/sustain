@@ -28,8 +28,8 @@ export function Strategies() {
       <header className="page-intro">
         <h2>Strategies</h2>
         <p>
-          Every strategy is backtested on all {meta.symbols.length} coins × {meta.gridTimeframes.length} timeframes ({markets} markets). It paper-trades live only where its backtest found an edge, with its own{' '}
-          {money(snap.account.strategyCapital, 0)} spread over those markets. Backtests are redone daily, so markets can join or drop out.
+          Brad Goh&apos;s three setups, built from his rules. Each is backtested on all {meta.symbols.length} coins × {meta.gridTimeframes.length} timeframes ({markets} markets) with his default settings. Live trading follows his plan:
+          Bitcoin and Ethereum, 15m to daily, each setup with its own {money(snap.account.strategyCapital, 0)}, and only if its backtest on those markets makes money. Backtests refresh daily.
         </p>
       </header>
 
@@ -80,11 +80,22 @@ function StrategyRow({ s, onOpen }: { s: StrategyView; onOpen: () => void }) {
       <div className="srow-name">
         <StrategyTag id={s.id} size={36} />
         <div className="grow" style={{ minWidth: 0 }}>
-          <div className="srow-title">{st.name}</div>
+          <div className="srow-title">
+            {st.name.replace(`${st.meta?.author} · `, '')}
+            {st.meta?.author && <span className="author-badge">{st.meta.author}</span>}
+          </div>
           <div className="srow-tag ellipsis">{st.meta?.tagline}</div>
           <div className="srow-status">
             <span className={`dot ${s.enabled && s.approvedMarkets ? 'live' : ''}`} />
-            {!s.enabled ? 'Paused' : s.approvedMarkets ? `Trading ${s.approvedMarkets} of ${s.scenarios.length} markets` : s.backtest.running ? 'Waiting for backtests' : 'No market passed its backtest'}
+            {!s.enabled
+              ? 'Paused'
+              : s.approvedMarkets
+                ? `Trading ${s.approvedMarkets} of ${s.scenarios.length} markets`
+                : s.liveGate?.ready && !s.liveGate.pass
+                  ? `Not traded: backtest on its live markets ${s.liveGate.expectancyR < 0 ? 'loses' : 'is too thin'}`
+                  : s.backtest.running
+                    ? 'Waiting for backtests'
+                    : 'No market passed its backtest'}
             {s.openPositions > 0 && <span className="chip-mini up">{s.openPositions} open</span>}
             {s.pendingOrders > 0 && (
               <span className="chip-mini">

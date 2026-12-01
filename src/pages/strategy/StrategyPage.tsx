@@ -50,8 +50,13 @@ export function StrategyPage() {
           </button>
           <StrategyTag id={id} size={38} />
           <div className="sp-name">
-            <h1>{style.name}</h1>
-            <p className="ellipsis">{style.meta?.tagline}</p>
+            <h1>
+              {style.name.replace(`${style.meta?.author} · `, '')}
+              {style.meta?.author && <span className="author-badge">{style.meta.author}</span>}
+            </h1>
+            <p className="ellipsis" title={style.meta?.source}>
+              {style.meta?.tagline}
+            </p>
           </div>
           <div className="sp-kpis">
             <div>

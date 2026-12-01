@@ -1,19 +1,28 @@
 // Shared contract between the Sustain engine (server) and the terminal (client).
 
-export type Side = 'long' | 'short';
-export type Timeframe = '1m' | '5m' | '15m' | '1h' | '4h' | '1d';
-export const TIMEFRAMES: Timeframe[] = ['1m', '5m', '15m', '1h', '4h', '1d'];
-export const SYMBOLS = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT', 'DOGEUSDT', 'AVAXUSDT', 'LINKUSDT'] as const;
+export type Side = "long" | "short";
+export type Timeframe = "1m" | "5m" | "15m" | "1h" | "4h" | "1d";
+export const TIMEFRAMES: Timeframe[] = ["1m", "5m", "15m", "1h", "4h", "1d"];
+export const SYMBOLS = [
+  "BTCUSDT",
+  "ETHUSDT",
+  "SOLUSDT",
+  "BNBUSDT",
+  "XRPUSDT",
+  "DOGEUSDT",
+  "AVAXUSDT",
+  "LINKUSDT",
+] as const;
 /** Every strategy is run (live on paper, and backtested) on every coin × these timeframes. */
-export const GRID_TIMEFRAMES: Timeframe[] = ['5m', '15m', '1h', '4h', '1d'];
+export const GRID_TIMEFRAMES: Timeframe[] = ["5m", "15m", "1h", "4h", "1d"];
 
 export const TF_MS: Record<Timeframe, number> = {
-  '1m': 60_000,
-  '5m': 300_000,
-  '15m': 900_000,
-  '1h': 3_600_000,
-  '4h': 14_400_000,
-  '1d': 86_400_000,
+  "1m": 60_000,
+  "5m": 300_000,
+  "15m": 900_000,
+  "1h": 3_600_000,
+  "4h": 14_400_000,
+  "1d": 86_400_000,
 };
 
 export interface Candle {
@@ -33,8 +42,8 @@ export type StrategyId = string;
 export interface SwingPoint {
   t: number;
   price: number;
-  kind: 'high' | 'low';
-  label?: 'HH' | 'HL' | 'LH' | 'LL';
+  kind: "high" | "low";
+  label?: "HH" | "HL" | "LH" | "LL";
 }
 
 export interface LevelLine {
@@ -42,8 +51,8 @@ export interface LevelLine {
   t1: number;
   t2: number;
   price: number;
-  kind: 'bos' | 'choch' | 'liquidity';
-  dir: 'up' | 'down';
+  kind: "bos" | "choch" | "liquidity";
+  dir: "up" | "down";
   label: string;
 }
 
@@ -53,16 +62,16 @@ export interface ZoneBox {
   t2: number | null; // null = extends to now
   top: number;
   bottom: number;
-  kind: 'demand' | 'supply' | 'range' | 'fvg';
-  state: 'fresh' | 'armed' | 'mitigated' | 'invalid';
+  kind: "demand" | "supply" | "range" | "fvg";
+  state: "fresh" | "armed" | "mitigated" | "invalid";
   label: string;
 }
 
 export interface MarkerPoint {
   t: number;
   price: number;
-  kind: 'sweep' | 'momentum' | 'entry' | 'exit-win' | 'exit-loss';
-  dir: 'up' | 'down';
+  kind: "sweep" | "momentum" | "entry" | "exit-win" | "exit-loss";
+  dir: "up" | "down";
   label: string;
 }
 
@@ -104,13 +113,13 @@ export interface Setup {
 export interface ParamSpec {
   key: string;
   label: string;
-  type: 'number' | 'boolean' | 'select';
+  type: "number" | "boolean" | "select";
   min?: number;
   max?: number;
   step?: number;
   options?: { value: string; label: string }[];
   hint?: string;
-  group: 'risk' | 'logic';
+  group: "risk" | "logic";
 }
 
 export type ParamValues = Record<string, number | boolean | string>;
@@ -128,7 +137,23 @@ export interface StrategyMeta {
    * Pooled strategy: trades every coin on these timeframes with its own (research-chosen) settings,
    * instead of searching settings per market. For edges found across all coins together.
    */
-  liveOn?: { timeframes: Timeframe[]; why: string };
+  liveOn?: {
+    timeframes: Timeframe[];
+    /** Coins traded live (default: all). */
+    symbols?: string[];
+    /** A market starts trading only once its backtest result is in. */
+    afterBacktest?: boolean;
+    /**
+     * Trade live only if the backtest of ALL the live markets together (trade-weighted) makes money.
+     * A whole-setup decision: no picking of individual coins or timeframes.
+     */
+    requireEdge?: boolean;
+    why: string;
+  };
+  /** Whose method this is, shown next to the name (e.g. "Brad Goh"). */
+  author?: string;
+  /** Where the rules come from. */
+  source?: string;
 }
 
 /* ---------- Trading ---------- */
@@ -144,7 +169,7 @@ export interface Position {
   riskAmount: number;
   fees: number;
   reason: string;
-  zone?: Setup['zone'];
+  zone?: Setup["zone"];
   beR?: number;
   /** The stop has been moved to the entry. */
   beDone?: boolean;
@@ -153,7 +178,8 @@ export interface Position {
   best?: number;
 }
 
-export type Emotion = 'calm' | 'confident' | 'anxious' | 'fomo' | 'greedy' | 'frustrated' | 'bored';
+export type Emotion =
+  "calm" | "confident" | "anxious" | "fomo" | "greedy" | "frustrated" | "bored";
 
 export interface Trade {
   id: string;
@@ -172,11 +198,11 @@ export interface Trade {
   pnl: number; // net of fees
   fees: number;
   r: number; // result in R multiples (net)
-  outcome: 'win' | 'loss' | 'breakeven';
-  exitReason: 'tp' | 'sl' | 'manual' | 'reset';
+  outcome: "win" | "loss" | "breakeven";
+  exitReason: "tp" | "sl" | "manual" | "reset";
   reason: string;
-  zone?: Setup['zone'];
-  source: 'live' | 'backtest';
+  zone?: Setup["zone"];
+  source: "live" | "backtest";
   // journal
   note?: string;
   emotion?: Emotion;
@@ -261,7 +287,15 @@ export interface BacktestCell extends MetricsLite {
   curve: number[];
 }
 
-export type ScenarioStatus = 'paused' | 'standby' | 'warming' | 'watching' | 'armed' | 'in-position' | 'halted' | 'error';
+export type ScenarioStatus =
+  | "paused"
+  | "standby"
+  | "warming"
+  | "watching"
+  | "armed"
+  | "in-position"
+  | "halted"
+  | "error";
 
 /** One strategy running on one market (coin × timeframe) with its own isolated slice of capital. */
 export interface ScenarioView {
@@ -296,6 +330,14 @@ export interface StrategyBacktestSummary {
   ranAt: number | null;
 }
 
+export interface LiveGate {
+  /** Every live market's backtest is in. */
+  ready: boolean;
+  trades: number;
+  expectancyR: number;
+  pass: boolean;
+}
+
 export interface StrategyView {
   id: StrategyId;
   enabled: boolean;
@@ -312,7 +354,25 @@ export interface StrategyView {
   pendingOrders: number;
   /** Markets traded live (passed their backtest). */
   approvedMarkets: number;
+  /** Pooled strategies: the backtest of all their live markets together, which decides whether they trade. */
+  liveGate?: LiveGate;
   scenarios: ScenarioView[];
+}
+
+/** Live trading compared with a backtest replay of exactly the same days and markets. */
+export interface ReplayCheck {
+  since: number;
+  ranAt: number;
+  live: { trades: number; sumR: number };
+  replay: { trades: number; sumR: number };
+  markets: {
+    symbol: string;
+    timeframe: Timeframe;
+    live: number;
+    replay: number;
+    liveR: number;
+    replayR: number;
+  }[];
 }
 
 export interface AccountView {
@@ -346,7 +406,7 @@ export interface LogEvent {
   t: number;
   strategyId: string | null;
   scenarioId: string | null;
-  level: 'info' | 'signal' | 'trade' | 'win' | 'loss' | 'warn';
+  level: "info" | "signal" | "trade" | "win" | "loss" | "warn";
   message: string;
 }
 
@@ -361,10 +421,28 @@ export interface Snapshot {
 /* ---------- Socket messages ---------- */
 
 export type ServerMessage =
-  | { type: 'snapshot'; data: Snapshot }
+  | { type: "snapshot"; data: Snapshot }
   /** Between snapshots: latest price and unrealized P&L of every open position, keyed by market id. */
-  | { type: 'tick'; data: { t: number; prices: Record<string, [price: number, unrealized: number]> } }
-  | { type: 'log'; data: LogEvent }
-  | { type: 'candle'; data: { symbol: string; timeframe: Timeframe; candle: Candle; closed: boolean } };
+  | {
+      type: "tick";
+      data: {
+        t: number;
+        prices: Record<string, [price: number, unrealized: number]>;
+      };
+    }
+  | { type: "log"; data: LogEvent }
+  | {
+      type: "candle";
+      data: {
+        symbol: string;
+        timeframe: Timeframe;
+        candle: Candle;
+        closed: boolean;
+      };
+    };
 
-export type ClientMessage = { type: 'subscribe'; symbol: string; timeframe: Timeframe };
+export type ClientMessage = {
+  type: "subscribe";
+  symbol: string;
+  timeframe: Timeframe;
+};

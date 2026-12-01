@@ -1,9 +1,48 @@
 # Sustain
 
-A strategy lab and paper-trading bot for crypto. Every strategy is backtested on all 8 coins × 5
-timeframes (40 markets) and paper-trades live only on the markets where its backtest found an edge,
-with its own $100 spread over them. You see exactly where each strategy works before moving to a
-live account.
+A strategy lab and paper-trading bot for crypto, running **Brad Goh's three price-action setups**
+(Trend Pullback, Breakout & Retest, Liquidity Sweep Reversal) exactly as his rules describe them. Each
+is backtested on all 8 coins × 5 timeframes, and on every choice his rules leave open, before it
+paper-trades live. Live trading follows his own plan: Bitcoin and Ethereum first, 15m to daily charts.
+
+## Brad Goh's setups
+
+Rules from Brad Goh's crypto course (The Trading Geek), strategies 1–3. The code is in
+`server/engine/strategies/bradgoh/`; every strategy, trade and chart label carries his name.
+
+| Setup | When | Entry | Stop | Target |
+|---|---|---|---|---|
+| **Trend Pullback** | Trending: higher highs/lows and a break of structure on a candle **body close** | Mitigation of an unmitigated demand (supply) zone of the impulse, only after liquidity in front of it is swept | Below the zone | 2–3R (default 3R) |
+| **Breakout & Retest** | Sideways range (boxed, no trades inside) broken by a big momentum candle **with the higher-timeframe trend** | Pullback into the imbalance between the candles before and after the momentum candle (edge or 50%, default 50%). Never on the breakout candle | Past the imbalance, or past the momentum candle | 2–3R (default 2R) |
+| **Liquidity Sweep Reversal** | With the side controlling the higher timeframe | After equal/swing lows (highs) are swept into an institutional zone and structure shifts | Past the sweep candle's extreme | 3R |
+
+All three apply his coin rule **"never fight Bitcoin"**: altcoins take longs only while Bitcoin's structure is
+bullish and shorts only while it is bearish. The engine's generic extras (trend/volatility filters,
+trailing stops, break-even) are switched off: they are not his rules.
+
+**Live trading** (paper): BTC and ETH, 15m / 1h / 4h / 1d, with his default settings. A market starts
+trading only once its backtest result is in. The other coins are backtested but not traded ("start with
+Bitcoin and Ethereum; graduate to strong L1/L2 leaders later").
+
+**Live trading** goes to a setup only if its backtest on those live markets, **all together**, makes
+money (at least 30 trades and above 0R per trade). This is decided for the whole setup at once, never by
+picking individual coins or timeframes, and it is re-checked every time the backtests refresh.
+
+**Backtest on every condition**: `npx tsx scripts/bradgoh.ts` writes `docs/brad-goh-backtest.md`. It covers
+3,000 backtests and 126,642 trades: 8 coins × 5 timeframes × every choice his rules leave open × "never fight
+Bitcoin" on/off × cost rule on/off. Results of 1 Dec 2026 with his default settings, in R per trade after
+fees:
+
+| Setup | BTC + ETH, 15m–1d (live markets) | Newest 30% of history | All 8 coins | Live? |
+|---|---|---|---|---|
+| Trend Pullback | +0.22R, 150 trades (t 1.4) | −0.11R | −0.01R | yes |
+| Breakout & Retest | −0.31R, 98 trades (t −2.3) | −0.23R | −0.16R | **no**: reliably loses |
+| Liquidity Sweep Reversal | +0.11R, 198 trades (t 0.9) | +0.21R | +0.02R | yes |
+
+Neither positive result is strong enough to rule out luck (t below 2). Picking the best-looking condition on
+older data lost −0.26R per trade on the newer data, so Sustain keeps his default settings and doesn't tune
+them. 5m and 15m lose the most. "Never fight Bitcoin" made no measurable difference. Skipping setups whose
+stop is too tight for fees (the cost rule) helps every setup.
 
 ## Run it
 
@@ -133,6 +172,34 @@ Reversal are retired (their code stays, listed as `RETIRED` in `server/engine/st
 What to expect: about 1 win in 4. A few big trends (+10R to +18R) pay for many small losses, and
 the worst stretch in the test was −46.6R across all coins (about −6% of the strategy's money at 1%
 risk per trade). Leverage doesn't change results in R. Risk per trade (0.5–2%) scales gains and drawdowns alike.
+
+**Out-of-sample check on new coins** (`scripts/portfolio.ts`). The same rules, unchanged, were run on 36
+established coins they were never tested on (list fixed before seeing any result). The check **did not
+confirm** the edge:
+
+| Coins | Trades | Avg R | t | Coins positive |
+|---|---|---|---|---|
+| 8 original | 718 | +0.23 | 2.5 | 6/8 |
+| 36 new | 2,737 | +0.02 | 0.5 | 18/36 (2025: −0.23R) |
+
+So part of the 8-coin result is likely luck of those coins. Adding coins adds trades, not edge. Sustain
+stays on the 8 coins, and the 8-coin figures should be read as an upper bound.
+
+One shared account, each trade risking a fixed % of equity, 2022–2026 (8 coins, about 10 trades a month):
+
+| Risk per trade | Per year | Worst drop | Worst year |
+|---|---|---|---|
+| 0.25% | +7% | −11% | 2025 −1% |
+| 0.5% | +12% | −21% | 2025 −3% |
+| 1% | +21% | −39% | 2025 −10% |
+
+The same account on all 44 coins loses money at 0.5% or 1% risk: −59% and −85% in 2025.
+
+**Fast check instead of months of waiting.** The strategy Overview has a "Same days, replayed" check
+(`GET /api/strategies/:id/replay`). It re-runs the backtest on exactly the days and markets traded live,
+then compares the result with the live trades. If they match, the live engine is running the tested
+rules, and the years of backtest are the evidence. Live trades alone can't say much soon: at
+~10 trades a month and a 1-in-4 win rate, it takes about 2 years of live trading to tell +0.2R from 0R.
 
 ## Adding a strategy
 

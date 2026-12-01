@@ -1,5 +1,6 @@
 import type { BacktestResult, Candle, ParamValues, StrategyId, Timeframe, Trade } from '../../shared/types.js';
 import { PaperBroker } from './broker.js';
+import { trendSeries } from './btcTrend.js';
 import { computeMetrics, equityCurve } from './metrics.js';
 import { createStrategy } from './strategies/index.js';
 
@@ -15,6 +16,8 @@ export interface BacktestInput {
   dailyLossLimitPct: number;
   maxCostPctOfRisk: number;
   candles: Candle[];
+  /** Bitcoin's candles on the same timeframe (altcoins only): for Brad Goh's "never fight Bitcoin" rule. */
+  btcCandles?: Candle[];
 }
 
 /**
@@ -24,6 +27,7 @@ export interface BacktestInput {
 function replay(input: BacktestInput) {
   const started = Date.now();
   const strat = createStrategy(input.strategyId, input.params);
+  if (input.btcCandles?.length && input.symbol !== 'BTCUSDT') strat.context.btcTrend = trendSeries(input.btcCandles, Number(input.params.pivotLen ?? 3));
   const broker = new PaperBroker(input.capital, {
     makerFee: input.makerFee,
     takerFee: input.takerFee,

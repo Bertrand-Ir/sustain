@@ -30,12 +30,14 @@ export interface TuneJob {
   variants: number;
   /** Re-check fixed settings instead of searching (daily refresh). */
   fixed?: ParamValues;
+  /** Bitcoin's candles on the same timeframe (altcoins only). */
+  btcCandles?: Candle[];
 }
 
 export type TunedCell = Omit<BacktestCell, 'paramsKey'>;
 
 export async function tune(job: TuneJob): Promise<TunedCell> {
-  const common: Common = { strategyId: job.strategyId, symbol: job.symbol, timeframe: job.timeframe, capital: job.capital, ...job.fees };
+  const common: Common = { strategyId: job.strategyId, symbol: job.symbol, timeframe: job.timeframe, capital: job.capital, ...job.fees, btcCandles: job.btcCandles };
   const split = Math.floor(job.candles.length * TRAIN_SHARE);
   const splitAt = job.candles[split]?.t ?? Date.now();
   const older = job.candles.slice(0, split);

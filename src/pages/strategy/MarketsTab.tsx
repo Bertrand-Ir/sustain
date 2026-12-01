@@ -60,7 +60,11 @@ export function MarketsTab({ s }: { s: StrategyView }) {
           <Info size={13} />
           <span>
             {source === 'backtest' ? (
-              <>Each square is the strategy on one coin and timeframe with the best settings found for it, over its whole history. That flatters it: the settings were chosen on most of that history. </>
+              s.liveGate ? (
+                <>Each square is the strategy on one coin and timeframe with Brad&apos;s default settings (nothing tuned), over its whole history. </>
+              ) : (
+                <>Each square is the strategy on one coin and timeframe with the best settings found for it, over its whole history. That flatters it: the settings were chosen on most of that history. </>
+              )
             ) : source === 'unseen' ? (
               <>Only the newest 30% of each history, which the settings search never saw. This is the honest test: what still works here is likely to keep working. </>
             ) : (
@@ -221,12 +225,33 @@ function MarketDetail({ s, m }: { s: StrategyView; m: ScenarioView }) {
           <div className="row between">
             <b>{m.approved ? 'Traded live' : 'Not traded live'}</b>
             <span className="faint" style={{ fontSize: 11.5 }}>
-              {pooled ? `on all ${pooled.timeframes.join(', ')} markets` : m.approved ? 'passed every backtest check' : b ? 'needs every check to pass' : 'waiting for its backtest'}
+              {pooled
+                ? pooled.symbols && !pooled.symbols.includes(m.symbol)
+                  ? `live only on ${pooled.symbols.map((x) => base(x)).join(' and ')}`
+                  : !pooled.timeframes.includes(m.timeframe)
+                    ? `live on ${pooled.timeframes.join(', ')} only`
+                    : m.approved
+                      ? 'backtest done'
+                      : s.liveGate?.ready && !s.liveGate.pass
+                        ? 'its backtest on these markets loses'
+                        : 'waiting for its backtest'
+                : m.approved
+                  ? 'passed every backtest check'
+                  : b
+                    ? 'needs every check to pass'
+                    : 'waiting for its backtest'}
             </span>
           </div>
           {pooled ? (
             <p className="faint" style={{ margin: 0, fontSize: 12, lineHeight: 1.5 }}>
               {pooled.why}
+              {s.liveGate?.ready && (
+                <>
+                  {' '}
+                  Backtest of all its live markets together: <b className={s.liveGate.expectancyR > 0 ? 'up' : 'down'}>{signedR(s.liveGate.expectancyR)}</b> per trade over {s.liveGate.trades} trades
+                  {s.liveGate.pass ? ', so it trades.' : ', so it is not traded.'}
+                </>
+              )}
             </p>
           ) : (
             <ul>

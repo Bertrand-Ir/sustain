@@ -1,5 +1,8 @@
 import type { ParamValues, StrategyId, StrategyMeta } from '../../../shared/types.js';
 import type { Strategy } from './base.js';
+import { BgBreakoutRetest, bgBreakoutRetestMeta } from './bradgoh/breakoutRetest.js';
+import { BgLiquiditySweep, bgLiquiditySweepMeta } from './bradgoh/liquiditySweep.js';
+import { BgTrendPullback, bgTrendPullbackMeta } from './bradgoh/trendPullback.js';
 import { BreakoutRetest, breakoutRetestMeta } from './breakoutRetest.js';
 import { LiquiditySweep, liquiditySweepMeta } from './liquiditySweep.js';
 import { TrendBreakout, trendBreakoutMeta } from './trendBreakout.js';
@@ -12,14 +15,20 @@ import { TrendPullback, trendPullbackMeta } from './trendPullback.js';
  * On the next start it appears in the app with its own $100, trades every coin × timeframe on
  * paper, and is backtested on all of them automatically.
  */
-const REGISTRY: { meta: StrategyMeta; create: (params: ParamValues) => Strategy }[] = [{ meta: trendBreakoutMeta, create: (p) => new TrendBreakout(p) }];
+const REGISTRY: { meta: StrategyMeta; create: (params: ParamValues) => Strategy }[] = [
+  // Brad Goh's three setups, rebuilt from his rules (Dec 2026). See scripts/bradgoh.ts for the full backtest.
+  { meta: bgTrendPullbackMeta, create: (p) => new BgTrendPullback(p) },
+  { meta: bgBreakoutRetestMeta, create: (p) => new BgBreakoutRetest(p) },
+  { meta: bgLiquiditySweepMeta, create: (p) => new BgLiquiditySweep(p) },
+];
 
 /**
- * Retired after the walk-forward test of Nov 2026 (scripts/walkforward.ts): no way of selecting
- * them by coin, timeframe or settings made money on months the selection hadn't seen. Their code
- * stays for reference; add them back to REGISTRY to run them again.
+ * Not running. Trend Breakout (Sustain's own research strategy) was set aside when the app was
+ * restarted around Brad Goh's method. The first versions of his three setups were retired after the
+ * walk-forward test of Nov 2026 (scripts/walkforward.ts). Their code stays; add them back to REGISTRY to run them again.
  */
 export const RETIRED: { meta: StrategyMeta; create: (params: ParamValues) => Strategy }[] = [
+  { meta: trendBreakoutMeta, create: (p) => new TrendBreakout(p) },
   { meta: trendPullbackMeta, create: (p) => new TrendPullback(p) },
   { meta: breakoutRetestMeta, create: (p) => new BreakoutRetest(p) },
   { meta: liquiditySweepMeta, create: (p) => new LiquiditySweep(p) },

@@ -3,6 +3,12 @@ import { ATR, EMA } from '../structure.js';
 
 export type Signal = { type: 'setup'; setup: Setup } | { type: 'cancel'; reason: string } | { type: 'log'; level: 'info' | 'signal' | 'warn'; message: string };
 
+/** What a strategy may know about other markets (same in backtests and live). */
+export interface StrategyContext {
+  /** Bitcoin's market-structure trend on the same timeframe, as of the candle opening at `t`. */
+  btcTrend?: (t: number) => 'up' | 'down' | 'none';
+}
+
 /**
  * Base for all strategies. Strategies are incremental state machines: they receive one CLOSED
  * candle at a time — identically in backtests and live — so a backtest is an honest replay of
@@ -21,6 +27,12 @@ export abstract class Strategy {
   private ema200 = new EMA(200);
   private ema800 = new EMA(800);
   emaSlow: number[] = [];
+  context: StrategyContext = {};
+
+  /** This market's structure trend (used as Bitcoin's direction for altcoins). */
+  trendState(): 'up' | 'down' | 'none' {
+    return 'none';
+  }
 
   constructor(
     public meta: StrategyMeta,
