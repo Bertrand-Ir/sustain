@@ -19,7 +19,7 @@ import type {
   Timeframe,
   Trade,
 } from "../../shared/types.js";
-import { GRID_TIMEFRAMES, SYMBOLS, TF_MS } from "../../shared/types.js";
+import { GRID_TIMEFRAMES, SYMBOLS, TF_MS, TIMEFRAMES } from "../../shared/types.js";
 import { EDGE_RULES, qualifies } from "../../shared/edge.js";
 import {
   fetchCandles,
@@ -54,16 +54,17 @@ import {
   STRATEGIES,
 } from "./strategies/index.js";
 
-const WARMUP = 1000;
-/** A market keeps its candles in memory; past this many it rebuilds from its own latest WARMUP (no download). */
-const REBASE_AT = 3000;
+/** Candles loaded when a market starts: 1,000, or 3,000 (2 days) on 1m so the 15m picture and yesterday's high/low exist. */
+const warmupFor = (tf: Timeframe) => (tf === "1m" ? 3000 : 1000);
+/** A market keeps its candles in memory; past this many it rebuilds from its own latest warm-up (no download). */
+const rebaseAt = (tf: Timeframe) => warmupFor(tf) * 3;
 /**
  * History used for the automatic backtest of each timeframe: ≈ 4 months of 5m, 1 year of 15m,
  * 3 years of 1h, 5 years of 4h, 8 years of 1d. Long histories give enough trades for the unseen
  * 30% to mean something; they come from Binance's bulk files, so they cost no API budget.
  */
 export const BT_CANDLES: Record<Timeframe, number> = {
-  "1m": 3000,
+  "1m": 43_200, // 30 days
   "5m": 35_000,
   "15m": 35_000,
   "1h": 26_000,
@@ -90,9 +91,11 @@ export const parseScenario = (id: string) => {
   const [strategyId, symbol, tf] = id.split(":");
   return { strategyId, symbol, tf: tf as Timeframe };
 };
-export const GRID = SYMBOLS.flatMap((symbol) =>
-  GRID_TIMEFRAMES.map((tf) => ({ symbol: symbol as string, tf })),
-);
+/** A strategy's markets: every coin × its timeframes (default GRID_TIMEFRAMES). */
+export const gridFor = (strategyId: StrategyId) => {
+  const tfs = STRATEGIES.find((m) => m.id === strategyId)?.timeframes ?? GRID_TIMEFRAMES;
+  return SYMBOLS.flatMap((symbol) => tfs.map((tf) => ({ symbol: symbol as string, tf })));
+};
 
 export const lite = (m: Metrics): MetricsLite => ({
   trades: m.trades,
@@ -181,7 +184,7 @@ class Runner {
     if (btc && !btc.warming && btc.strategy.candles.length) history = btc.strategy.candles;
     else
       try {
-        history = await fetchCandles("BTCUSDT", this.tf, WARMUP);
+        history = await fetchCandles("BTCUSDT", this.tf, warmupFor(this.tf));
       } catch {
         history = [];
       }
@@ -226,7 +229,7 @@ class Runner {
     this.waitingForBinance = false;
     try {
       const candles =
-        this.seed ?? (await fetchCandles(this.symbol, this.tf, WARMUP));
+        this.seed ?? (await fetchCandles(this.symbol, this.tf, warmupFor(this.tf)));
       this.seed = undefined;
       if (this.stopped) return;
       await this.bitcoinContext();
@@ -353,7 +356,7 @@ class Runner {
       this.lastCandleAt = c.t;
       this.engine.persist(this);
       this.engine.dirty();
-      if (this.strategy.candles.length > REBASE_AT) this.engine.rebuild(this);
+      if (this.strategy.candles.length > rebaseAt(this.tf)) this.engine.rebuild(this);
     } else if (events.length) this.engine.dirty();
     else if (this.broker.position) this.engine.dirty("tick");
   }
@@ -362,7 +365,12 @@ class Runner {
     const t = c.t + TF_MS[this.tf];
     for (const s of signals) {
       if (s.type === "log") this.note(s.level, s.message, t);
-      else if (s.type === "cancel") {
+      else if (s.type === "protect") {
+        if (this.broker.breakEven(s.side, s.price)) {
+          this.note("signal", `Stop moved to break-even: ${s.reason}.`, t);
+          this.engine.persist(this);
+        }
+      } else if (s.type === "cancel") {
         if (this.broker.pending && !this.broker.position) {
           this.broker.cancel();
           this.note("info", `Order cancelled: ${s.reason}.`, t);
@@ -529,7 +537,7 @@ export class Engine extends EventEmitter {
     this.sync();
     // decide what trades before the runners are built, so traded markets start with their tuned settings
     for (const meta of STRATEGIES)
-      for (const m of GRID) {
+      for (const m of gridFor(meta.id)) {
         const id = scenarioId(meta.id, m.symbol, m.tf);
         const cell = this.state.backtests[id];
         if (
@@ -543,7 +551,7 @@ export class Engine extends EventEmitter {
       }
     // traded markets first, so they are live again soonest after a restart
     const all = STRATEGIES.flatMap((meta) =>
-      GRID.map((m) => ({
+      gridFor(meta.id).map((m) => ({
         meta,
         m,
         traded: this.approved.has(scenarioId(meta.id, m.symbol, m.tf)),
@@ -578,13 +586,13 @@ export class Engine extends EventEmitter {
         this.log(
           meta.id,
           "info",
-          `${meta.name} joined with $${st.capital}: paper trading ${GRID.length} markets and backtesting each one.`,
+          `${meta.name} joined with $${st.capital}: paper trading ${gridFor(meta.id).length} markets and backtesting each one.`,
         );
       } else st.params = normalizeParams(meta.id, st.params, a.rules);
-      for (const m of GRID) {
+      for (const m of gridFor(meta.id)) {
         const id = scenarioId(meta.id, m.symbol, m.tf);
         if (!this.state.scenarios[id])
-          this.state.scenarios[id] = freshScenario(st.capital / GRID.length);
+          this.state.scenarios[id] = freshScenario(st.capital / gridFor(meta.id).length);
       }
     }
     saveCore(this.state);
@@ -629,7 +637,7 @@ export class Engine extends EventEmitter {
     const id = scenarioId(strategyId, symbol, tf);
     const seed =
       from && !from.warming && from.strategy.candles.length
-        ? from.strategy.candles.slice(-WARMUP)
+        ? from.strategy.candles.slice(-warmupFor(tf))
         : undefined;
     const r = new Runner(
       id,
@@ -693,7 +701,7 @@ export class Engine extends EventEmitter {
     let ready = true;
     let trades = 0;
     let sumR = 0;
-    for (const m of GRID) {
+    for (const m of gridFor(strategyId)) {
       if (!lo || !lo.timeframes.includes(m.tf) || (lo.symbols && !lo.symbols.includes(m.symbol))) continue;
       const cell = this.state.backtests[scenarioId(strategyId, m.symbol, m.tf)];
       if (!cell || cell.paramsKey !== pk) {
@@ -952,7 +960,7 @@ export class Engine extends EventEmitter {
     const st = this.state.strategies[id];
     const today = dayOf(Date.now());
     const pk = this.paramsKey(id);
-    const scenarios: ScenarioView[] = GRID.map((m) => {
+    const scenarios: ScenarioView[] = gridFor(id).map((m) => {
       const sid = scenarioId(id, m.symbol, m.tf);
       const r = this.runners.get(sid);
       const ps = this.state.scenarios[sid];
@@ -1133,9 +1141,9 @@ export class Engine extends EventEmitter {
     this.state.trades = this.state.trades.filter((t) => t.strategyId !== id);
     st.capital = this.state.account.strategyCapital;
     st.createdAt = Date.now();
-    for (const m of GRID) {
+    for (const m of gridFor(id)) {
       const sid = scenarioId(id, m.symbol, m.tf);
-      this.state.scenarios[sid] = freshScenario(st.capital / GRID.length);
+      this.state.scenarios[sid] = freshScenario(st.capital / gridFor(id).length);
       this.spawn(id, m.symbol, m.tf);
     }
     this.state.log = this.state.log.filter((l) => l.strategyId !== id);
@@ -1228,7 +1236,7 @@ export class Engine extends EventEmitter {
       this.btQueue.some((q) => q.id === id) || this.btActive.has(id);
     for (const meta of STRATEGIES) {
       const pk = this.paramsKey(meta.id);
-      for (const m of GRID) {
+      for (const m of gridFor(meta.id)) {
         const id = scenarioId(meta.id, m.symbol, m.tf);
         const cell = this.state.backtests[id];
         const mode =
@@ -1264,7 +1272,7 @@ export class Engine extends EventEmitter {
         l: live ? 1 : 0,
         b: best.get(`${p.symbol}:${p.tf}`) ?? -9,
         o:
-          GRID_TIMEFRAMES.indexOf(p.tf) * 100 +
+          TIMEFRAMES.indexOf(p.tf) * 100 +
           SYMBOLS.indexOf(p.symbol as (typeof SYMBOLS)[number]),
       };
     };
@@ -1399,7 +1407,7 @@ export class Engine extends EventEmitter {
     const a = this.state.account;
     const out: ReplayCheck["markets"] = [];
     for (const [sid, m] of markets) {
-      const bars = Math.ceil((Date.now() - since) / TF_MS[m.tf]) + WARMUP;
+      const bars = Math.ceil((Date.now() - since) / TF_MS[m.tf]) + warmupFor(m.tf);
       const candles = await fetchCandles(
         m.symbol,
         m.tf,

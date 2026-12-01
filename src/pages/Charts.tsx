@@ -7,7 +7,7 @@ import { Segmented, StrategyTag, Switch } from '../components/ui';
 import { base, price, signedMoney, signedR, tone } from '../lib/format';
 import { useVisible } from '../lib/layout';
 import { useStore } from '../lib/store';
-import { styleOf } from '../lib/strategy';
+import { styleOf, tfsOfAll } from '../lib/strategy';
 import { useIsMobile } from '../lib/useMedia';
 import { useTrades } from '../lib/useTrades';
 
@@ -106,7 +106,7 @@ export function Charts() {
   const mobile = useIsMobile();
 
   if (!meta || !snap) return <div className="skeleton" style={{ height: '100%' }} />;
-  const tfs = meta.gridTimeframes;
+  const tfs = tfsOfAll(snap.strategies, meta.timeframes);
   const market = { symbol: meta.symbols.includes(m.symbol) ? m.symbol : meta.symbols[0], tf: tfs.includes(m.tf) ? m.tf : tfs[0] };
 
   if (mobile)

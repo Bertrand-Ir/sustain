@@ -1,7 +1,12 @@
 import type { Candle, ChecklistItem, MarkerPoint, Overlays, ParamValues, Setup, StrategyMeta, ZoneBox } from '../../../shared/types.js';
 import { ATR, EMA } from '../structure.js';
 
-export type Signal = { type: 'setup'; setup: Setup } | { type: 'cancel'; reason: string } | { type: 'log'; level: 'info' | 'signal' | 'warn'; message: string };
+export type Signal =
+  | { type: 'setup'; setup: Setup }
+  | { type: 'cancel'; reason: string }
+  | { type: 'log'; level: 'info' | 'signal' | 'warn'; message: string }
+  /** Move an open position's stop to its entry (only applied when price is already past the entry). */
+  | { type: 'protect'; side: 'long' | 'short'; price: number; reason: string };
 
 /** What a strategy may know about other markets (same in backtests and live). */
 export interface StrategyContext {

@@ -1,9 +1,10 @@
 # Sustain
 
 A strategy lab and paper-trading bot for crypto, running **Brad Goh's three price-action setups**
-(Trend Pullback, Breakout & Retest, Liquidity Sweep Reversal) exactly as his rules describe them. Each
-is backtested on all 8 coins × 5 timeframes, and on every choice his rules leave open, before it
-paper-trades live. Live trading follows his own plan: Bitcoin and Ethereum first, 15m to daily charts.
+(Trend Pullback, Breakout & Retest, Liquidity Sweep Reversal) and **Craig Percoco's 15m/1m scalping
+model**, each exactly as its author's rules describe it. Each is backtested on all 8 coins, and on every
+choice its rules leave open, before it paper-trades live. Live trading follows the authors' own plans:
+Bitcoin and Ethereum only.
 
 ## Brad Goh's setups
 
@@ -43,6 +44,41 @@ Neither positive result is strong enough to rule out luck (t below 2). Picking t
 older data lost −0.26R per trade on the newer data, so Sustain keeps his default settings and doesn't tune
 them. 5m and 15m lose the most. "Never fight Bitcoin" made no measurable difference. Skipping setups whose
 stop is too tight for fees (the cost rule) helps every setup.
+
+## Craig Percoco's scalping model
+
+Rules from Craig Percoco's (Inevitrade) 15-minute + 1-minute scalping model. The code is in
+`server/engine/strategies/percoco/`; the strategy, its trades and chart labels carry his name. It runs on
+**1-minute** markets and builds the 15-minute chart from the same candles (no lookahead).
+
+1. Price reaches and reacts off a **15m point of interest**: an unmitigated 15m fair value gap (optionally
+   the previous day high/low).
+2. A **1m change of character** in the direction of the reaction.
+3. The 1m fair value gap the shift left must be in **discount** for buys (below 50% of the swing, or on the
+   61.8% level), premium for sells.
+4. **Entry** at the gap's 50% (consequential encroachment). **Stop** beyond the sweep or the order block.
+5. **Break-even** on the next favourable 1m break of structure. **Target** 4R, or trail.
+
+Not automated: his hand-drawn "liquidity inflection" trendlines and reading volume by eye.
+
+**Live trading** (paper): BTC and ETH on 1-minute ("one model, one market, a few pairs"), with the same rule
+as Brad's setups: only if the backtest on those markets, all together, makes money.
+
+**Backtest on every condition**: `npx tsx scripts/percoco.ts` writes `docs/craig-percoco-backtest.md`.
+768 backtests over 120 days of 1-minute candles × 8 coins × 32 rule combinations (point of interest ×
+Fibonacci location × stop × exit × hours) × cost rule on/off, plus once before any costs. Results of
+1 Dec 2026 with his default settings:
+
+| | BTC + ETH | All 8 coins |
+|---|---|---|
+| Before any costs (not tradable) | −0.16R, 1,086 trades, 12% won | −0.04R, 4,012 trades (t −1.3) |
+| After fees, cost rule off | −1.83R, 1,084 trades | −1.12R, 3,991 trades |
+| After fees, cost rule on | 1 trade | 28 trades, −0.11R |
+
+**Not traded live: no edge.** The entries don't pick direction better than chance even before costs
+(15% won at 4R, where about 20% is needed to break even), and on crypto the 1-minute stops are tiny (median
+0.07% on BTC) next to about 0.11% of fees and slippage per losing trade, so every loss costs about 2R. With
+the cost rule on almost every setup is skipped. No rule combination holds up on the newest 30% of history.
 
 ## Run it
 

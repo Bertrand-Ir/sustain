@@ -1,4 +1,4 @@
-import type { BacktestCell, MetricsLite, StrategyMeta, StrategyView } from '../../shared/types';
+import type { BacktestCell, MetricsLite, StrategyMeta, StrategyView, Timeframe } from '../../shared/types';
 import { EDGE_RULES, qualifies } from '../../shared/edge';
 import { useStore } from './store';
 
@@ -23,6 +23,12 @@ export const useStrategyStyle = (id: string) =>
     useStore((s) => s.meta?.strategies),
     id,
   );
+
+/** The timeframes a strategy runs on (its own markets), in the app's order. */
+export const tfsOf = (s: Pick<StrategyView, 'scenarios'>, all: Timeframe[]) => all.filter((tf) => s.scenarios.some((x) => x.timeframe === tf));
+
+/** Every timeframe some strategy runs on (the Charts page). */
+export const tfsOfAll = (ss: Pick<StrategyView, 'scenarios'>[], all: Timeframe[]) => all.filter((tf) => ss.some((s) => s.scenarios.some((x) => x.timeframe === tf)));
 
 export const useStrategy = (id: string | null): StrategyView | undefined => useStore((s) => s.snap?.strategies.find((x) => x.id === id));
 

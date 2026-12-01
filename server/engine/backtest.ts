@@ -49,6 +49,7 @@ function replay(input: BacktestInput) {
       for (const s of strat.push(c)) {
         if (s.type === 'setup') broker.place(s.setup);
         else if (s.type === 'cancel' && !broker.position) broker.cancel();
+        else if (s.type === 'protect') broker.breakEven(s.side, s.price);
       }
     },
     finish(): BacktestResult {

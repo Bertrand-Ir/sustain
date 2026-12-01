@@ -9,6 +9,7 @@ import { api, type Analysis } from '../../lib/api';
 import { base, dateTime, duration, money, pf, price, signedMoney, signedR, time, tone } from '../../lib/format';
 import { useVisible } from '../../lib/layout';
 import { act, useStore } from '../../lib/store';
+import { tfsOf } from '../../lib/strategy';
 import { useTrades } from '../../lib/useTrades';
 
 export function LiveTab({ s }: { s: StrategyView }) {
@@ -25,7 +26,7 @@ export function LiveTab({ s }: { s: StrategyView }) {
 
   return (
     <div className="live">
-      {showPicker && <MarketPicker s={s} m={m} symbols={meta.symbols} timeframes={meta.gridTimeframes} onPick={pick} />}
+      {showPicker && <MarketPicker s={s} m={m} symbols={meta.symbols} timeframes={tfsOf(s, meta.timeframes)} onPick={pick} />}
       {showChart || showActivity || showDetails ? (
         <Split id="main" className="fill">
           {(showChart || showActivity) && (

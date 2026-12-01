@@ -316,7 +316,7 @@ engine.on("candle", (u: KlineUpdate) => {
 
 server.listen(PORT, () => {
   console.log(
-    `\n  Sustain engine  ·  http://localhost:${PORT}  ·  ${STRATEGIES.length} strategies × ${GRID_TIMEFRAMES.length * SYMBOLS.length} markets · $${engine.state.account.strategyCapital} per strategy`,
+    `\n  Sustain engine  ·  http://localhost:${PORT}  ·  ${STRATEGIES.length} strategies · ${STRATEGIES.reduce((n, m) => n + (m.timeframes ?? GRID_TIMEFRAMES).length * SYMBOLS.length, 0)} markets · $${engine.state.account.strategyCapital} per strategy`,
   );
   console.log(`  storage         ${storageName}`);
   console.log(`  password        ${PASSWORD ? "on" : "off"}`);

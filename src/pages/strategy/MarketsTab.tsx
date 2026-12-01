@@ -9,7 +9,7 @@ import { api } from '../../lib/api';
 import { ago, base, date, money, pf, signedMoney, signedPct, signedR, tone } from '../../lib/format';
 import { readiness } from '../../lib/readiness';
 import { act, useStore } from '../../lib/store';
-import { EDGE_MIN_TRADES, judge, useStrategyStyle } from '../../lib/strategy';
+import { EDGE_MIN_TRADES, judge, useStrategyStyle, tfsOf } from '../../lib/strategy';
 import { useIsMobile } from '../../lib/useMedia';
 
 export function MarketsTab({ s }: { s: StrategyView }) {
@@ -76,7 +76,7 @@ export function MarketsTab({ s }: { s: StrategyView }) {
         <div className="panel-body mk-body">
           {view === 'grid' ? (
             <>
-              <MarketGrid scenarios={s.scenarios} symbols={meta.symbols} timeframes={meta.gridTimeframes} source={source} metric={metric} selected={selected?.id} onSelect={select} />
+              <MarketGrid scenarios={s.scenarios} symbols={meta.symbols} timeframes={tfsOf(s, meta.timeframes)} source={source} metric={metric} selected={selected?.id} onSelect={select} />
               <GridLegend metric={metric} source={source} />
             </>
           ) : (

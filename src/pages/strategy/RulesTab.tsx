@@ -6,12 +6,12 @@ import { Confirm, Switch } from '../../components/ui';
 import { api } from '../../lib/api';
 import { date, money } from '../../lib/format';
 import { act, useStore } from '../../lib/store';
-import { useStrategyStyle } from '../../lib/strategy';
+import { tfsOf, useStrategyStyle } from '../../lib/strategy';
 
 export function RulesTab({ s }: { s: StrategyView }) {
   const style = useStrategyStyle(s.id);
   const meta = style.meta!;
-  const gridTfs = useStore((x) => x.meta?.gridTimeframes ?? []);
+  const gridTfs = tfsOf(s, useStore((x) => x.meta?.timeframes ?? []));
   const symbols = useStore((x) => x.meta?.symbols ?? []);
   const maxCost = useStore((x) => x.snap?.account.rules.maxCostPctOfRisk ?? 15);
   const [params, setParams] = useState<ParamValues>(s.params);

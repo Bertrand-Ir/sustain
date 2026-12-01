@@ -6,7 +6,7 @@ import { Empty, StrategyTag } from '../components/ui';
 import { base, money, signedPct, signedR, tone } from '../lib/format';
 import { readiness } from '../lib/readiness';
 import { useStore } from '../lib/store';
-import { hasEdge, styleOf } from '../lib/strategy';
+import { hasEdge, styleOf, tfsOf } from '../lib/strategy';
 
 export function Strategies() {
   const snap = useStore((s) => s.snap);
@@ -22,14 +22,13 @@ export function Strategies() {
       </div>
     );
 
-  const markets = meta.symbols.length * meta.gridTimeframes.length;
   return (
     <div className="strategies">
       <header className="page-intro">
         <h2>Strategies</h2>
         <p>
-          Brad Goh&apos;s three setups, built from his rules. Each is backtested on all {meta.symbols.length} coins × {meta.gridTimeframes.length} timeframes ({markets} markets) with his default settings. Live trading follows his plan:
-          Bitcoin and Ethereum, 15m to daily, each setup with its own {money(snap.account.strategyCapital, 0)}, and only if its backtest on those markets makes money. Backtests refresh daily.
+          Brad Goh&apos;s three setups and Craig Percoco&apos;s scalping model, each built from its author&apos;s rules and backtested on all {meta.symbols.length} coins with the author&apos;s default settings (Brad&apos;s on 5m to daily,
+          Craig&apos;s on 1-minute). Live trading follows their plans: Bitcoin and Ethereum only, each strategy with its own {money(snap.account.strategyCapital, 0)}, and only if its backtest on those markets makes money. Backtests refresh daily.
         </p>
       </header>
 
@@ -39,7 +38,7 @@ export function Strategies() {
             <span>Strategy</span>
             <span>Paper account</span>
             <span>Live trades</span>
-            <span>Backtest, {markets} markets</span>
+            <span>Backtest</span>
             <span>Works best on</span>
             <span>Verdict</span>
             <span />
@@ -123,7 +122,7 @@ function StrategyRow({ s, onOpen }: { s: StrategyView; onOpen: () => void }) {
       <div className="srow-cell srow-bt">
         <span className="lbl">Backtest</span>
         <div className="row" style={{ gap: 10, alignItems: 'center' }}>
-          <MiniGrid scenarios={s.scenarios} symbols={meta.symbols} timeframes={meta.gridTimeframes} />
+          <MiniGrid scenarios={s.scenarios} symbols={meta.symbols} timeframes={tfsOf(s, meta.timeframes)} />
           <div className="stack" style={{ gap: 2 }}>
             {bt.marketsTested ? (
               <>

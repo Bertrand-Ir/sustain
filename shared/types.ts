@@ -150,6 +150,8 @@ export interface StrategyMeta {
     requireEdge?: boolean;
     why: string;
   };
+  /** The timeframes this strategy runs on (its market grid). Default: GRID_TIMEFRAMES. */
+  timeframes?: Timeframe[];
   /** Whose method this is, shown next to the name (e.g. "Brad Goh"). */
   author?: string;
   /** Where the rules come from. */

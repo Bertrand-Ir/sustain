@@ -50,6 +50,18 @@ export class PaperBroker {
     return { position: this.position, pending: this.pending, halted: this.halted, dayPnl: this.dayPnl, day: this.day, dayStartBalance: this.dayStartBalance };
   }
 
+  /** Move the stop of an open position to its entry, if price is already beyond the entry (never a worse stop). */
+  breakEven(side: 'long' | 'short', price: number): boolean {
+    const p = this.position;
+    if (!p || p.side !== side || p.beDone) return false;
+    const long = side === 'long';
+    if (long ? price <= p.entry : price >= p.entry) return false;
+    if (long ? p.sl >= p.entry : p.sl <= p.entry) return false;
+    p.sl = p.entry;
+    p.beDone = true;
+    return true;
+  }
+
   /** Move money in or out of this market's sub-account (only while flat). */
   setBalance(b: number) {
     this.balance = b;

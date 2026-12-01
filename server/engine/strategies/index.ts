@@ -4,6 +4,7 @@ import { BgBreakoutRetest, bgBreakoutRetestMeta } from './bradgoh/breakoutRetest
 import { BgLiquiditySweep, bgLiquiditySweepMeta } from './bradgoh/liquiditySweep.js';
 import { BgTrendPullback, bgTrendPullbackMeta } from './bradgoh/trendPullback.js';
 import { BreakoutRetest, breakoutRetestMeta } from './breakoutRetest.js';
+import { CpScalp, cpScalpMeta } from './percoco/scalpModel.js';
 import { LiquiditySweep, liquiditySweepMeta } from './liquiditySweep.js';
 import { TrendBreakout, trendBreakoutMeta } from './trendBreakout.js';
 import { TrendPullback, trendPullbackMeta } from './trendPullback.js';
@@ -20,6 +21,8 @@ const REGISTRY: { meta: StrategyMeta; create: (params: ParamValues) => Strategy 
   { meta: bgTrendPullbackMeta, create: (p) => new BgTrendPullback(p) },
   { meta: bgBreakoutRetestMeta, create: (p) => new BgBreakoutRetest(p) },
   { meta: bgLiquiditySweepMeta, create: (p) => new BgLiquiditySweep(p) },
+  // Craig Percoco's 15m + 1m scalping model (Dec 2026). Runs on 1-minute markets. See scripts/percoco.ts.
+  { meta: cpScalpMeta, create: (p) => new CpScalp(p) },
 ];
 
 /**
